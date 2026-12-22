@@ -1,6 +1,7 @@
 {
   "id": "whisper",
   "shows": "Notebook turned into a script, then speech recognition on the GPU",
+  "title": "Robust Speech Recognition via Large-Scale Weak Supervision",
   "paper": "https://arxiv.org/abs/2212.04356",
   "source": "Output of the last cell of notebooks/LibriSpeech.ipynb: 4.26% word error rate, base.en on test-clean",
   "repo": "https://github.com/openai/whisper",

@@ -1,6 +1,7 @@
 {
   "id": "slicegpt-6b7",
   "shows": "Pre-flight: refused on 8 GB in seconds, open to approval on a 24 GB card",
+  "title": "SliceGPT: Compress Large Language Models by Deleting Rows and Columns",
   "paper": "https://arxiv.org/abs/2401.15024",
   "source": "Paper, Table 1: OPT 6.7B, 25% slicing, perplexity 11.90 on WikiText-2",
   "repo": "https://github.com/microsoft/TransformerCompression",

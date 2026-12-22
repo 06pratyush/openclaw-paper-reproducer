@@ -24,7 +24,7 @@ STEPS = {
     "fixer": _SPAWN.format("fixer", "The last attempt failed. Submit one fix."),
     "report": _SPAWN.format("reporter", "Write the report."),
     "attempt": "Call repro_attempt.",
-    "verify": "Call repro_verify.",
+    "verify": "The code ran, but no result is confirmed yet, so do not tell the user one. Call repro_verify.",
     "done": "Tell the user the verdict, its `meaning`, the `reason` and what `code` says, in a few plain sentences. Then stop.",
 }
 # What the other three agents are told. An agent that is done must hear it, or it goes on looking for more to fix.
@@ -99,12 +99,16 @@ def _result(result: dict) -> dict:
     return {"verdict": result["verdict"], "meaning": report.MEANING[result["verdict"]], "reason": result["reason"], "code": changed}
 
 
+def _about(claim: dict) -> dict:
+    # Without the title, a model made one up from the short name.
+    return {"paper": claim.get("title", claim["paper"]), "claim": f"{claim['value']} (allowed gap {claim['tolerance']}). {claim.get('source', '')}"}
+
+
 def brief() -> dict:
     """The lead's view: what to do now. Shown the error itself, a small model starts fixing it instead of delegating."""
     case = Case.current()
     claim, last, step = case.claim(), case.last_attempt(), _next(case)
-    found = {"case": case.folder.name, "claim": f"{claim['value']} (allowed gap {claim['tolerance']}). {claim.get('source', '')}",
-             "attempts": last["number"] if last else 0, "next": step, "do": STEPS[step]}
+    found = {"case": case.folder.name, **_about(claim), "attempts": last["number"] if last else 0, "next": step, "do": STEPS[step]}
     if step in ("attempt", "verify") and case.was_unasked():
         found["do"] = UNASKED
     if step == "done":
@@ -127,8 +131,8 @@ def status() -> dict:
     case = Case.current()
     claim, last, result = case.claim(), case.last_attempt(), case.result()
     step = _next(case)
-    found = {"do": WORK.get(step, STOP), "case": case.folder.name, "claim": f"{claim['value']} (allowed gap {claim['tolerance']}). {claim.get('source', '')}",
-             "command": claim["command"], "environment": case.environment(),
+    found = {"do": WORK.get(step, STOP), "case": case.folder.name, **_about(claim), "command": claim["command"],
+             "environment": case.environment(),
              "edits": [p["path"] for p in case.patches()]}
     if step == "reader":
         found["imports"] = _imports(case)

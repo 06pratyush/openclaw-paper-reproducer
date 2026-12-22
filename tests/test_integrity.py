@@ -535,6 +535,17 @@ class Tools(ToolSetup, unittest.TestCase):
 class Steering(ToolSetup, unittest.TestCase):
     """How the harness keeps a small model on track."""
 
+    def test_every_agent_is_told_the_title(self):
+        self.current(title="A Paper")
+        self.assertEqual([tools.call(name, {})["paper"] for name in ("brief", "status")], ["A Paper"] * 2)
+        for path in tools.DEMOS.glob("*.json"):
+            self.assertTrue(json.loads(path.read_text(encoding="utf-8")).get("title"), path.name)
+
+    def test_a_clean_run_is_not_called_a_result(self):
+        case = self.current()
+        runs.attempt(case, self.docker())
+        self.assertIn("no result is confirmed yet", tools.call("brief", {})["do"])
+
     def test_the_lead_is_told_what_to_do_but_not_what_broke(self):
         case = self.current()
         runs.attempt(case, self.docker(code=1, output="ImportError: x\n"))

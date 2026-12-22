@@ -1,6 +1,7 @@
 {
   "id": "pygcn",
   "shows": "Honest miss: the code runs, but it does not produce the paper's number",
+  "title": "Semi-Supervised Classification with Graph Convolutional Networks",
   "paper": "https://arxiv.org/abs/1609.02907",
   "source": "Paper, Table 2: GCN on Cora, 81.5% accuracy",
   "repo": "https://github.com/tkipf/pygcn",

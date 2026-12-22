@@ -1,0 +1,25 @@
+{
+  "id": "slicegpt-6b7",
+  "shows": "Pre-flight: refused on 8 GB in seconds, open to approval on a 24 GB card",
+  "paper": "https://arxiv.org/abs/2401.15024",
+  "source": "Paper, Table 1: OPT 6.7B, 25% slicing, perplexity 11.90 on WikiText-2",
+  "repo": "https://github.com/microsoft/TransformerCompression",
+  "commit": "183cd92d8469bf3f1e979585a08dc382692bfbed",
+  "command": "cd experiments && python run_slicegpt.py --model facebook/opt-6.7b --sparsity 0.25 --cal-nsamples 1024 --seed {seed} --device cuda:0 --no-wandb",
+  "eval_files": [
+    "experiments/run_slicegpt.py"
+  ],
+  "metric": {
+    "pattern": "After rotating and slicing (\\d+\\.\\d+)"
+  },
+  "value": "11.90",
+  "tolerance": "0.12",
+  "runs": 3,
+  "deterministic": false,
+  "timeout_s": 7200,
+  "needs": {
+    "vram_mib": 18000,
+    "ram_mb": 40000,
+    "download_mb": 13320
+  }
+}

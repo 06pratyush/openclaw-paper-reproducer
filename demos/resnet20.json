@@ -1,0 +1,35 @@
+{
+  "id": "resnet20",
+  "shows": "Approval gate: the evaluation script needs an edit before it can run",
+  "paper": "https://arxiv.org/abs/1512.03385",
+  "source": "README table: ResNet20, 8.27% test error, so 91.73% accuracy",
+  "repo": "https://github.com/akamaster/pytorch_resnet_cifar10",
+  "commit": "d5489e8995e81e91ce6b1d69dcc98ad579b0b153",
+  "command": "python -u trainer.py --arch=resnet20 --evaluate --resume=pretrained_models/resnet20-12fca82f.th",
+  "eval_files": [
+    "trainer.py"
+  ],
+  "cache_dirs": [
+    "data"
+  ],
+  "downloads": [
+    {
+      "path": "data/cifar-10-python.tar.gz",
+      "sha256": "6d958be074577803d12ecdefd02955f39262c83c16fe9348329d7fe0b5c001ce",
+      "url": "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz"
+    }
+  ],
+  "metric": {
+    "pattern": "^ \\* Prec@1 (\\d+\\.\\d+)"
+  },
+  "value": "91.73",
+  "tolerance": "0.1",
+  "runs": 2,
+  "deterministic": true,
+  "timeout_s": 600,
+  "needs": {
+    "vram_mib": 1500,
+    "ram_mb": 4000,
+    "download_mb": 170
+  }
+}

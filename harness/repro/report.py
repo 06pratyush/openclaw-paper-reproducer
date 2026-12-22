@@ -1,0 +1,141 @@
+"""The final report. The harness writes every number; the reporter agent only adds an explanation."""
+
+from __future__ import annotations
+
+import itertools
+import json
+import re
+
+from .case import Case, changes
+
+VERDICTS = {"reproduced": "Reproduced", "did_not_match": "Did not match", "failed": "Failed", "not_attempted": "Not attempted"}
+# Told to the agents in words: a small model that only saw "reproduced" wrote that a bug had been reproduced.
+MEANING = {"reproduced": "The paper's result was confirmed: its code gives the claimed number.",
+           "did_not_match": "The code runs, but gives a different number than the paper claims.",
+           "failed": "No number was measured, so the paper's result is neither confirmed nor refuted.",
+           "not_attempted": "Nothing was run, so the paper's result is neither confirmed nor refuted."}
+NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)*(?!\w)")
+
+
+def name(package: str) -> str:
+    return re.split(r"[\[=<>~! ]", package)[0].lower().replace("_", "-")
+
+
+def _time(seconds: int) -> str:
+    return f"{seconds} s" if seconds < 120 else f"{seconds // 60} min"
+
+
+def install_errors(output: str) -> str:
+    """What pip or apt said went wrong. Docker's own summary quotes our Dockerfile, which only sends the fixer looking for it."""
+    lines = [found[1] for line in output.splitlines() if (found := re.match(r"#\d+ [\d.]+ (.*)", line))]
+    lines = [line for line in lines if line.strip() and not line.startswith("[notice]")]
+    start = next((n for n, line in enumerate(lines) if re.match(r"\s*(ERROR|E|error): ", line)), max(0, len(lines) - 30))
+    return "\n".join(lines[start:]) or output
+
+
+def error_line(output: str) -> str:
+    """The line that says most about a failure: Python's last error, or else pip's or apt's first.
+
+    Errors while Python cleans up come after the real one, and are cut off.
+    """
+    main = output.split("\nException ignored in")[0]
+    lines = [line.strip() for line in (main if "Error" in main else output).splitlines() if line.strip()]
+    install = [line for line in lines if re.match(r"(ERROR|E|error): ", line)]
+    return (error_chain(main)[-1:] or install[:1] or lines[-1:] or ["no output"])[0][:200]
+
+
+def error_chain(output: str) -> list[str]:
+    """Python's error lines with the start of their message, oldest first.
+
+    The cause of a chained error comes first, so when there are many, the first ones and the last are kept.
+    """
+    lines, found = output.splitlines(), []
+    for number, line in enumerate(lines):
+        if re.match(r"\s*[\w.]*(Error|Exception|Interrupt)\b", line):
+            message = itertools.takewhile(lambda text: re.match(r"\s+(?!File )\S", text), lines[number + 1:number + 3])
+            found.append(" ".join(part.strip() for part in (line, *message))[:300])
+    found = list(dict.fromkeys(found))
+    return found if len(found) <= 4 else [*found[:3], found[-1]]
+
+
+def _change(before: dict, now: dict) -> str:
+    if not before:
+        return f"Python {now['python']} with {', '.join(now.get('pip', []))}"
+    said = [f"Python {before['python']} to {now['python']}"] if before["python"] != now["python"] else []
+    for field in ("pip", "apt"):
+        old, new = ({name(p): p for p in spec.get(field, [])} for spec in (before, now))
+        said += [f"added {new[n]}" for n in new.keys() - old.keys()] + [f"removed {old[n]}" for n in old.keys() - new.keys()]
+        said += [f"{old[n]} to {new[n]}" for n in old.keys() & new.keys() if old[n] != new[n]]
+    said += [f"{k}={v}" for k, v in now.get("env", {}).items() if before.get("env", {}).get(k) != v]
+    return ", ".join(sorted(said)) or "same packages, other settings"
+
+
+def steps(case: Case) -> list[str]:
+    """What happened, in order, from the log alone."""
+    said, environment = [], {}
+    for event in case.events():
+        kind = event["event"]
+        if kind == "environment":
+            said.append(f"Environment {'changed' if environment else 'chosen'}: {_change(environment, event['spec'])}")
+            environment = event["spec"]
+        elif kind == "attempt":
+            failed = f"failed. {event['problem'].capitalize()}: {event['error']}" if event["problem"] else f"failed: {event.get('error')}"
+            said.append(f"Attempt {event['number']} {failed if 'error' in event else 'ran cleanly'}")
+        elif kind == "edit proposed":
+            if event["action"] == "gate" and case.claim()["mode"] == "auto":
+                said.append(f"Edit to {event['path']} proposed but not applied, because auto mode refuses such edits: {event['reason']}")
+                continue
+            outcome = {"allow": "applied", "gate": "proposed", "refuse": "rejected"}[event["action"]]
+            said.append(f"Edit to {event['path']} {outcome}: {event['reason']}")
+        elif kind == "decision":
+            answer = {"allow": "A person approved", "deny": "A person refused"}.get(event["decision"], "Nobody answered")
+            said.append(f"{answer}: {event['title']}")
+    return said
+
+
+def facts(result: dict) -> str:
+    claim, environment = result["claim"], result["environment"] or {}
+    rows = [("Paper", claim["paper"]), ("Code", f"{claim['repo']} at `{claim['commit'][:12]}`"), ("Command", f"`{claim['command']}`"),
+            ("Claimed", f"{claim['value']}, allowed gap {claim['tolerance']}")]
+    if "measured" in result:
+        rows += [("Measured", f"{float(result['measured']):.2f}, gap {float(result['gap']):+.2f}"),
+                 ("Offline runs", ", ".join(result["values"]))]
+    rows += [("Attempts before the check", f"{result['attempts']}, {_time(result['attempt_seconds'])}"),
+             ("Mode", claim["mode"])]
+    if environment:
+        installed = {name(p): p for p in result.get("packages", [])}
+        pip = [installed.get(name(p), p) for p in environment.get("pip", [])]
+        rows.append(("Environment", f"Python {environment['python']}: {' '.join(pip)}"))
+        if environment.get("apt"):
+            rows.append(("System packages", " ".join(environment["apt"])))
+    if result.get("gpu"):
+        rows.append(("GPU", result["gpu"]["name"]))
+    lines = [f"# {claim['id']}: {VERDICTS[result['verdict']]}", "", f"{result['reason']}.", "", "| | |", "| --- | --- |"]
+    lines += [f"| {name} | {str(value).replace('|', chr(92) + '|')} |" for name, value in rows]
+    edits = [("Edits to the paper's code", result["patches"])]
+    if result.get("refused_edit"):
+        edits.append(("Edit that was refused", [result["refused_edit"]]))
+    for title, patches in edits:
+        if patches:
+            lines += ["", f"## {title}"]
+        for patch in patches:
+            lines += ["", f"`{patch['path']}` ({patch['category']})", "", "```diff",
+                      *changes(patch), "```"]
+    return "\n".join(lines)
+
+
+def write(case: Case, text: str) -> dict:
+    result = case.result()
+    if result is None:
+        raise RuntimeError("there is no verdict to report yet")
+    table = facts(result)
+    if happened := steps(case):
+        table += "\n\n## Steps\n\n" + "\n".join(f"{n}. {step}" for n, step in enumerate(happened, 1))
+    # Without times and hashes, which would make almost any number look known.
+    history = json.dumps([{k: v for k, v in event.items() if k not in ("time", "hash")} for event in case.events()])
+    unknown = sorted(set(NUMBER.findall(text)) - set(NUMBER.findall(table + history)))
+    if unknown:
+        return {"status": "rejected", "problems": [f"these numbers are not in the case record: {', '.join(unknown)}. Leave them out"]}
+    full = f"{table}\n\n## In short\n\n{text.strip()}\n\n*Written by a local model. Everything above this section comes from the harness.*\n"
+    (case.notes / "report.md").write_text(full, encoding="utf-8")
+    return {"status": "saved", "verdict": VERDICTS[result["verdict"]], "reason": result["reason"], "next": "done"}

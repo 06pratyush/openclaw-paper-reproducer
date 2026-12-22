@@ -1,0 +1,106 @@
+"""Build images and run commands in throwaway Docker containers."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import subprocess
+import threading
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+MAX_LOG_BYTES = 20 * 2**20
+
+
+@dataclass(frozen=True)
+class Result:
+    code: int
+    output: str
+    problem: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 0 and not self.problem
+
+
+def image_tag(dockerfile: str) -> str:
+    return "paper-reproducer:" + hashlib.sha256(dockerfile.encode()).hexdigest()[:16]
+
+
+def run_args(name: str, image: str, work: Path, cache: Path, command: str, gpu_uuid: str | None,
+             online: bool, memory_mb: int) -> list[str]:
+    """Attempts run online with a writable cache. Verification is offline with a read-only cache."""
+    args = ["docker", "run", "--rm", "--name", name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--pids-limit", "1024", "--memory", f"{memory_mb}m", "--shm-size", "1g",
+            "--network", "bridge" if online else "none",
+            "--mount", f"type=bind,src={work},dst=/work",
+            "--mount", f"type=bind,src={cache},dst=/cache" + ("" if online else ",readonly"),
+            "--tmpfs", "/tmp:size=1g"]
+    if hasattr(os, "getuid"):
+        args += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    if gpu_uuid:
+        # By UUID, so a machine with several cards uses the one that pre-flight measured.
+        args += ["--gpus", f"device={gpu_uuid}"]
+    return [*args, image, "bash", "-c", command]
+
+
+def execute(args: list[str], timeout_s: float, log: Path, stdin: str | None = None, name: str | None = None) -> Result:
+    """Run a command with a time limit and an output limit, keeping the full log on disk."""
+    process = subprocess.Popen(args, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    problem = ""
+
+    def stop(reason: str) -> None:
+        nonlocal problem
+        problem = problem or reason
+        if name:  # Killing the docker client alone would leave the container running.
+            subprocess.run(["docker", "kill", name], capture_output=True)
+        process.kill()
+
+    timer = threading.Timer(timeout_s, stop, [f"stopped after {timeout_s:.0f}s"])
+    timer.start()
+    size, chunks = 0, []
+    try:
+        if stdin is not None:
+            process.stdin.write(stdin.encode())
+            process.stdin.close()
+        with log.open("wb", buffering=0) as out:  # Unbuffered, so the log can be followed during a run.
+            while chunk := process.stdout.read1(65536):
+                size += len(chunk)
+                if size > MAX_LOG_BYTES:
+                    stop("too much output")
+                    break
+                out.write(chunk)
+                chunks.append(chunk)
+        code = process.wait()
+    except BaseException:  # Also when the agent's run is cancelled, or the container would keep the GPU.
+        stop("interrupted")
+        raise
+    finally:
+        timer.cancel()
+    return Result(code, b"".join(chunks).decode("utf-8", errors="replace"), problem)
+
+
+def build(dockerfile: str, log: Path, timeout_s: float = 1800) -> tuple[str, Result]:
+    """Build from the Dockerfile alone. There is no build context for it to copy from."""
+    if not shutil.which("docker"):
+        raise RuntimeError("Docker is not installed or not on PATH")
+    tag = image_tag(dockerfile)
+    if subprocess.run(["docker", "image", "inspect", tag], capture_output=True).returncode == 0:
+        return tag, Result(0, "")  # So the final check runs in the very image that passed the attempt.
+    # The image never leaves this machine, and Docker's default compression takes most of the build time.
+    output = f"type=image,name={tag},compression=zstd,compression-level=1,unpack=true"
+    return tag, execute(["docker", "build", "--output", output, "-"], timeout_s, log, stdin=dockerfile)
+
+
+def packages(tag: str) -> list[str]:
+    """What is really installed. The environment may only say `torch`."""
+    done = subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none", tag, "pip", "freeze"],
+                          capture_output=True, text=True, timeout=60)
+    return done.stdout.split("\n")[:-1] if done.returncode == 0 else []
+
+
+def new_name() -> str:
+    return f"repro-{uuid.uuid4().hex[:12]}"

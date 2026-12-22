@@ -1,0 +1,43 @@
+Model is English-only and has 71,825,408 parameters.
+  0%|          | 0/164 [00:00<?, ?it/s]
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.11/site-packages/torchaudio/_torchcodec.py", line 82, in load_with_torchcodec
+    from torchcodec.decoders import AudioDecoder
+ModuleNotFoundError: No module named 'torchcodec'
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/work/repro_notebook.py", line 64, in <module>
+    for mels, texts in tqdm(loader):
+  File "/usr/local/lib/python3.11/site-packages/tqdm/notebook.py", line 249, in __iter__
+    yield from it
+  File "/usr/local/lib/python3.11/site-packages/tqdm/std.py", line 1187, in __iter__
+    for obj in iterable:
+  File "/usr/local/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 741, in __next__
+    data = self._next_data()
+           ^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/site-packages/torch/utils/data/dataloader.py", line 801, in _next_data
+    data = self._dataset_fetcher.fetch(index)  # may raise StopIteration
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/site-packages/torch/utils/data/_utils/fetch.py", line 54, in fetch
+    data = [self.dataset[idx] for idx in possibly_batched_index]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/site-packages/torch/utils/data/_utils/fetch.py", line 54, in <listcomp>
+    data = [self.dataset[idx] for idx in possibly_batched_index]
+            ~~~~~~~~~~~~^^^^^
+  File "/work/repro_notebook.py", line 38, in __getitem__
+    audio, sample_rate, text, _, _, _ = self.dataset[item]
+                                        ~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.11/site-packages/torchaudio/datasets/librispeech.py", line 170, in __getitem__
+    waveform = _load_waveform(self._archive, metadata[0], metadata[1])
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/site-packages/torchaudio/datasets/utils.py", line 51, in _load_waveform
+    waveform, sample_rate = torchaudio.load(path)
+                            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/site-packages/torchaudio/__init__.py", line 86, in load
+    return load_with_torchcodec(
+           ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/site-packages/torchaudio/_torchcodec.py", line 84, in load_with_torchcodec
+    raise ImportError(
+ImportError: TorchCodec is required for load_with_torchcodec. Please install torchcodec to use this function.

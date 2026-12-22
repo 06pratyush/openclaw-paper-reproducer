@@ -1,0 +1,9 @@
+ERROR: Cannot install hyperopt==0.1.1, networkx==1.11 and torch==2.11.0+cu128 because these package versions have conflicting dependencies.
+The conflict is caused by:
+    The user requested networkx==1.11
+    hyperopt 0.1.1 depends on networkx
+    torch 2.11.0+cu128 depends on networkx>=2.5.1
+To fix this you could try to:
+1. loosen the range of package versions you've specified
+2. remove package versions to allow pip attempt to solve the dependency conflict
+ERROR: ResolutionImpossible: for help visit https://pip.pypa.io/en/latest/topics/dependency-resolution/#dealing-with-dependency-conflicts

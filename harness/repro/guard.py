@@ -1,0 +1,171 @@
+"""Decide whether a proposed source edit may run without a person's approval.
+
+Everything is gated unless it is proven to change nothing but where a name is imported from.
+"""
+
+from __future__ import annotations
+
+import ast
+import difflib
+import re
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+
+@dataclass(frozen=True)
+class Verdict:
+    action: str  # "allow", "gate" or "refuse"
+    category: str
+    reason: str
+
+
+MARKER = "import group"
+
+
+class _Imports(ast.NodeTransformer):
+    """Replace each run of import statements with a marker, and note what every run binds."""
+
+    def __init__(self):
+        self.groups: list[dict[str, tuple[str, str]]] = []
+
+    def generic_visit(self, node):
+        super().generic_visit(node)
+        for name, value in ast.iter_fields(node):
+            if isinstance(value, list) and any(isinstance(v, (ast.Import, ast.ImportFrom)) for v in value):
+                setattr(node, name, self._collapse(value))
+        return node
+
+    def _collapse(self, statements: list) -> list:
+        kept, group = [], None
+        for item in statements:
+            if not isinstance(item, (ast.Import, ast.ImportFrom)):
+                kept.append(item)
+                group = None
+                continue
+            if group is None:
+                group = {}
+                self.groups.append(group)
+                kept.append(ast.Expr(ast.Constant((MARKER,))))
+            for a in item.names:
+                if isinstance(item, ast.Import):
+                    group[a.asname or a.name] = ("", a.name)
+                else:
+                    group[a.asname or a.name] = (a.name, "." * item.level + (item.module or ""))
+        return kept
+
+
+def import_only(before: str, after: str, repo_modules: set[str]) -> bool:
+    """True when the only change is the module that some names are imported from.
+
+    Every group must still bind the same names to the same attributes, in the same place.
+    Otherwise an import could replace a function the evaluation uses.
+    """
+    try:
+        old_tree, new_tree = ast.parse(before), ast.parse(after)
+    except (SyntaxError, ValueError):
+        return False
+    old, new = _Imports(), _Imports()
+    if ast.dump(old.visit(old_tree)) != ast.dump(new.visit(new_tree)):
+        return False
+    for was, now in zip(old.groups, new.groups, strict=True):
+        if was.keys() != now.keys():
+            return False
+        for name, (attribute, module) in now.items():
+            if attribute != was[name][0]:
+                return False
+            if module != was[name][1] and (module.startswith(".") or module.split(".")[0] in repo_modules):
+                return False
+    return True
+
+
+def resolve(repo: Path, relative: str) -> Path:
+    """A path inside the repo, or ValueError."""
+    pure = PurePosixPath(relative.replace("\\", "/"))
+    if pure.is_absolute() or ":" in relative or ".." in pure.parts or ".git" in {p.lower() for p in pure.parts}:
+        raise ValueError(f"path not allowed: {relative}")
+    target = (repo / pure).resolve()
+    if not target.is_relative_to(repo.resolve()):
+        raise ValueError(f"path leaves the repo: {relative}")
+    return target
+
+
+def apply(text: str, old: str, new: str) -> str:
+    if not old:
+        raise ValueError("old text is empty")
+    if text.count(old) != 1:
+        raise ValueError(f"old text must match exactly once, found {text.count(old)}")
+    return text.replace(old, new)
+
+
+def _squeeze(text: str) -> str:
+    return "".join(text.split())
+
+
+def find(text: str, old: str) -> str:
+    """The file's own text that old means, or ValueError with what is wrong with old.
+
+    Small models join and re-indent lines when they copy them, so white space does not count for finding
+    the place. Only the text returned here is judged, shown to a person and replaced.
+    """
+    if not old.strip():
+        raise ValueError("old text is empty")
+    count = text.count(old)
+    if count == 0:
+        pattern = r"\s*".join(re.escape(c) for c in _squeeze(old))
+        # Take in the real indentation and line end if old had them, because new has them too.
+        found = re.findall((r"[ \t]*" if old[0] in " \t" else "") + pattern + (r"[ \t]*\n" if old[-1] == "\n" else ""), text)
+        count, old = len(found), found[0] if found else old
+    if count == 1:
+        return old
+    if count > 1:
+        raise ValueError(f"old text appears {count} times in the file. Add a line before or after it")
+    lines = [line.strip() for line in text.splitlines()]
+    for line in filter(None, map(str.strip, old.splitlines())):
+        if _squeeze(line) not in _squeeze(text):
+            near = difflib.get_close_matches(line, lines, 1)
+            hint = f". Line {lines.index(near[0]) + 1} of the file is: {near[0][:160]}" if near else ""
+            raise ValueError(f"old text has a line that is not in the file: {line[:160]}{hint}")
+    raise ValueError("the lines of old text do not follow each other in the file. Replace fewer lines")
+
+
+def whole_lines(text: str, old: str, new: str) -> tuple[str, str]:
+    """The same edit, written as whole lines, so that comparing the two shows everything it does."""
+    old = find(text, old)
+    start = text.index(old)
+    end = start + len(old)
+    first, last = text.rfind("\n", 0, start) + 1, text.find("\n", end)
+    last = len(text) if last < 0 else last
+    return text[first:last], text[first:start] + new + text[end:last]
+
+
+def _parses(text: str) -> str | None:
+    """None, or the syntax error."""
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError) as err:
+        return str(err)
+    return None
+
+
+def judge_edit(repo: Path, relative: str, old: str, new: str, claimed: str, eval_files: set[str]) -> Verdict:
+    try:
+        target = resolve(repo, relative)
+        if not target.is_file():
+            return Verdict("refuse", "invalid", f"no such file in the repo: {relative}")
+        before = target.read_text(encoding="utf-8")
+        after = apply(before, old, new)
+    except (ValueError, OSError) as err:
+        return Verdict("refuse", "invalid", str(err))
+    if not all(c.isprintable() or c in "\n\t" for c in new):
+        return Verdict("refuse", "invalid", "the edit contains hidden characters")
+    if claimed in new and claimed not in old:
+        return Verdict("refuse", "target", f"the edit contains the claimed number {claimed}")
+    if target.suffix == ".py" and not _parses(before) and (broken := _parses(after)):
+        return Verdict("refuse", "invalid", f"the file would no longer be valid Python: {broken}. Check the indentation of new")
+    modules = {p.stem for p in repo.rglob("*.py")} | {p.parent.name for p in repo.rglob("__init__.py")}
+    if target.suffix == ".py" and import_only(before, after, modules):
+        return Verdict("allow", "import", "only the module a name is imported from changed")
+    path = target.relative_to(repo.resolve()).as_posix()
+    if path in eval_files:
+        return Verdict("gate", "evaluation", f"{path} runs the evaluation")
+    return Verdict("gate", "source", f"{path} may affect the result")

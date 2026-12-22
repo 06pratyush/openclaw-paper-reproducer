@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "/work/citation.py", line 7, in <module>
+    from utils import load_citation, sgc_precompute, set_seed
+  File "/work/utils.py", line 6, in <module>
+    import networkx as nx
+  File "/usr/local/lib/python3.12/site-packages/networkx/__init__.py", line 84, in <module>
+    import networkx.generators
+  File "/usr/local/lib/python3.12/site-packages/networkx/generators/__init__.py", line 5, in <module>
+    from networkx.generators.classic import *
+  File "/usr/local/lib/python3.12/site-packages/networkx/generators/classic.py", line 21, in <module>
+    from networkx.algorithms.bipartite.generators import complete_bipartite_graph
+  File "/usr/local/lib/python3.12/site-packages/networkx/algorithms/__init__.py", line 12, in <module>
+    from networkx.algorithms.dag import *
+  File "/usr/local/lib/python3.12/site-packages/networkx/algorithms/dag.py", line 2, in <module>
+    from fractions import gcd
+ImportError: cannot import name 'gcd' from 'fractions' (/usr/local/lib/python3.12/fractions.py)

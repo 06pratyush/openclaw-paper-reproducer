@@ -1,0 +1,9 @@
+['resnet110', 'resnet1202', 'resnet20', 'resnet32', 'resnet44', 'resnet56']
+=> loading checkpoint 'pretrained_models/resnet20-12fca82f.th'
+Traceback (most recent call last):
+  File "/work/trainer.py", line 306, in <module>
+    main()
+  File "/work/trainer.py", line 78, in main
+    args.start_epoch = checkpoint['epoch']
+                       ~~~~~~~~~~^^^^^^^^^
+KeyError: 'epoch'

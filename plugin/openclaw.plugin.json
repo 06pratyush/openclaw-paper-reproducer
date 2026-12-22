@@ -1,0 +1,49 @@
+{
+  "id": "paper-reproducer",
+  "name": "Paper Reproducer",
+  "description": "Tools that let agents repair and run a paper's code, with a person's approval in step mode and a verdict no agent can write.",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": [
+      "repro_start",
+      "repro_status",
+      "repro_attempt",
+      "repro_verify",
+      "repro_read",
+      "repro_search",
+      "repro_submit_environment",
+      "repro_submit_edit",
+      "repro_submit_report"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "root"
+    ],
+    "properties": {
+      "root": {
+        "type": "string",
+        "description": "This project's folder. `repro setup` fills it in"
+      },
+      "python": {
+        "type": "string",
+        "description": "Python 3.11 or newer for the harness. Default: python3"
+      }
+    }
+  },
+  "toolMetadata": {
+    "repro_status": {
+      "replaySafe": true
+    },
+    "repro_read": {
+      "replaySafe": true
+    },
+    "repro_search": {
+      "replaySafe": true
+    }
+  }
+}

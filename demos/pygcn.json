@@ -1,0 +1,28 @@
+{
+  "id": "pygcn",
+  "shows": "Honest miss: the code runs, but it does not produce the paper's number",
+  "paper": "https://arxiv.org/abs/1609.02907",
+  "source": "Paper, Table 2: GCN on Cora, 81.5% accuracy",
+  "repo": "https://github.com/tkipf/pygcn",
+  "commit": "1600b5b748b3976413d1e307540ccc62605b4d6d",
+  "command": "cd pygcn && PYTHONPATH=.. python train.py --seed {seed}",
+  "eval_files": [
+    "pygcn/train.py",
+    "pygcn/utils.py"
+  ],
+  "metric": {
+    "pattern": "^Test set results:.*accuracy= (\\d\\.\\d+)",
+    "scale": 100
+  },
+  "value": "81.5",
+  "tolerance": "0.5",
+  "runs": 3,
+  "deterministic": false,
+  "timeout_s": 300,
+  "needs": {
+    "vram_mib": 1500,
+    "ram_mb": 4000,
+    "download_mb": 0,
+    "cpu_path": true
+  }
+}

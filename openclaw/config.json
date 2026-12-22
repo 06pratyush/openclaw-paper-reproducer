@@ -1,0 +1,86 @@
+{
+  "gateway": {
+    "mode": "local",
+    "bind": "loopback",
+    "port": 18790
+  },
+  "models": {
+    "providers": {
+      "ollama": {
+        "apiKey": "ollama-local",
+        "api": "ollama",
+        "timeoutSeconds": 900
+      }
+    }
+  },
+  "plugins": {
+    "allow": [
+      "paper-reproducer",
+      "ollama",
+      "telegram"
+    ],
+    "slots": {
+      "memory": "none"
+    },
+    "entries": {
+      "paper-reproducer": {
+        "enabled": true,
+        "hooks": {
+          "allowConversationAccess": true
+        }
+      }
+    }
+  },
+  "tools": {
+    "toolSearch": false,
+    "subagents": {
+      "tools": {
+        "deny": [
+          "sessions_spawn",
+          "sessions_yield"
+        ]
+      }
+    },
+    "allow": [
+      "repro_start",
+      "repro_status",
+      "repro_attempt",
+      "repro_verify",
+      "repro_read",
+      "repro_search",
+      "repro_submit_environment",
+      "repro_submit_edit",
+      "repro_submit_report",
+      "sessions_spawn",
+      "sessions_yield"
+    ]
+  },
+  "agents": {
+    "ownership": "explicit",
+    "defaults": {
+      "skipBootstrap": true,
+      "skills": [],
+      "timeoutSeconds": 7200,
+      "subagents": {
+        "maxConcurrent": 1,
+        "maxSpawnDepth": 1,
+        "runTimeoutSeconds": 1200
+      }
+    },
+    "entries": {
+      "lead": {
+        "subagents": {
+          "allowAgents": [
+            "reader",
+            "fixer",
+            "reporter"
+          ],
+          "requireAgentId": true
+        }
+      },
+      "reader": {},
+      "fixer": {},
+      "reporter": {}
+    }
+  }
+}

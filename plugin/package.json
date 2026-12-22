@@ -1,0 +1,8 @@
+{
+  "name": "paper-reproducer-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "openclaw": { "extensions": ["./index.ts"] },
+  "peerDependencies": { "openclaw": ">=2026.12.17" }
+}

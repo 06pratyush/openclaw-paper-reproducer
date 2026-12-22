@@ -1,1 +1,114 @@
-reproduce ML paper results
+# Paper Reproducer
+
+Send one message, and a team of local [OpenClaw](https://openclaw.ai) agents gets a machine learning
+paper's code running on your own GPU, repairs what broke, and tells you whether the published number
+holds up. No cloud model is involved.
+
+The agents never decide whether it worked. A separate script re-runs the repaired code from a clean
+checkout with the network off, and that script writes the verdict.
+
+## How it works
+
+```
+you ── OpenClaw Gateway ── lead ──spawns── reader / fixer / reporter
+              │                    (no shell, no file access)
+              │ plugin: 9 tools + the approval question
+              ▼
+        repro harness (Python) ── Ollama, unloaded while an experiment uses the GPU
+              │
+    ┌─────────┴──────────┐
+ attempt container    check container
+ network on           network off, cache read-only
+```
+
+1. **Pre-flight.** Does it fit this GPU, memory and disk? If not, it stops before downloading anything.
+2. **Reader** reads the repo and submits a Python version and package list.
+3. **Attempt.** The harness builds a container and runs the paper's command.
+4. **Fixer** reads the error and submits one fix. Steps 3 and 4 repeat, up to 6 attempts.
+5. **Check.** The harness runs the command again offline, 2 or 3 times, and compares the result with the claim.
+6. **Reporter** explains what happened. The numbers and the verdict come from the harness.
+
+| Mode | What you decide |
+| --- | --- |
+| `step` | You approve every run. If the paper's code has to be edited, you see every changed line first |
+| `auto` | Nothing. An edit that could change the result is refused, and the case ends as failed |
+
+## What keeps the verdict honest
+
+- The claim, command, metric pattern and tolerance are frozen and hashed before the first run.
+- Agents get no shell. They can only submit package names and small text edits, and the harness judges each one.
+- Only an edit that changes where a name is imported from passes by itself. Everything else needs you.
+- An approval covers one exact state of the case. Any change after it needs a new one.
+- An edit you refuse is not asked again, and the third refusal ends the case as failed.
+- An edit that contains the claimed number is refused.
+- Large downloads are checked against a SHA-256 that is part of the claim.
+- The metric must appear exactly once in the output. Better than claimed is still a miss.
+- A verdict closes the case. Starting another paper early is recorded as abandoned, not deleted.
+
+## Set up
+
+You need Linux or WSL2 with an NVIDIA GPU of at least 6 GB, [Docker](https://docs.docker.com/engine/install/)
+with the [NVIDIA container toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
+[Ollama](https://ollama.com/download), Python 3.11 or newer, and Node 26. PyTorch images take about 11 GB of disk each.
+
+In WSL, clone into your Linux home folder. OpenClaw refuses to load plugins from `/mnt/c`.
+
+```bash
+npm install -g openclaw@2026.12.17 --allow-scripts=openclaw
+ollama pull qwen3.5:4b                 # 8 GB cards; see the table below for larger ones
+
+export PYTHONPATH=harness
+python3 -m repro doctor                # GPU, driver, Docker, Ollama
+python3 -m repro setup                 # picks the best model that fits, writes the OpenClaw config
+bash openclaw/run.sh gateway run          # leave this running
+```
+
+Then, in another terminal, open the chat and type `Reproduce sgc in step mode.`
+
+```bash
+bash openclaw/run.sh tui --session agent:lead:main
+```
+
+Keep it open: approval questions appear there, and a question that nobody can see is never taken as a yes.
+You can also answer from any terminal with `openclaw/run.sh approvals pending` and `approvals resolve`. Auto mode
+asks nothing, so a single command is enough:
+
+```bash
+bash openclaw/run.sh agent --agent lead --message "Reproduce sgc in auto mode."
+```
+
+This uses its own config in `~/.paper-reproducer/openclaw` and leaves your `~/.openclaw` alone.
+
+| GPU memory | Model | Context |
+| --- | --- | --- |
+| 6 GB | `qwen3.5:4b` | 16K |
+| 8 GB | `qwen3.5:4b` | 32K |
+| 10 GB | `qwen3.5:9b` | 16K |
+| 12 to 16 GB | `qwen3.5:9b` | 32K |
+| 24 GB | `qwen3.6:27b` | 32K |
+| 32 GB and up | `qwen3.6:35b` | 32K |
+
+Only the 8 GB row was run on a real card of that size. `repro setup` checks the choice on yours, and steps down
+if part of the model does not fit.
+
+## Papers
+
+| Name | Claim | Shows |
+| --- | --- | --- |
+| `sgc` | 81.0% on Cora | Environment repair, then training from scratch |
+| `whisper` | 4.26% word error rate | A notebook turned into a script |
+| `resnet20` | 91.73% on CIFAR-10 | The approval question, because the paper's script needs an edit |
+| `pygcn` | 81.5% on Cora | Code that runs but does not match the paper |
+| `slicegpt-6b7` | Perplexity 11.90 | Pre-flight refusing what an 8 GB card cannot run |
+
+The first run of `whisper` downloads 490 MB and that of `resnet20` 170 MB. CIFAR-10's server is slow, so allow 15 minutes.
+
+They were chosen and tried by hand before any agent ran them; see [the selection rule](docs/SELECTION_RULE.md).
+To add one, write a claim file like [demos/sgc.json](demos/sgc.json). The command and metric come from you, not from an agent.
+
+## Tests
+
+```bash
+bash tests/run.sh           # rules and flow, no GPU or Docker needed
+python3 bench/run.py        # can your local model do the agents' jobs?
+```

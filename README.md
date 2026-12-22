@@ -103,7 +103,7 @@ if part of the model does not fit.
 
 The first run of `whisper` downloads 490 MB and that of `resnet20` 170 MB. CIFAR-10's server is slow, so allow 15 minutes.
 
-They were chosen and tried by hand before any agent ran them; see [the selection rule](docs/SELECTION_RULE.md).
+They were chosen to show different things, and tried by hand before any agent ran them, so the results are not a success rate.
 To add one, write a claim file like [demos/sgc.json](demos/sgc.json). The command and metric come from you, not from an agent.
 
 ## Tests
@@ -112,3 +112,7 @@ To add one, write a claim file like [demos/sgc.json](demos/sgc.json). The comman
 bash tests/run.sh           # rules and flow, no GPU or Docker needed
 python3 bench/run.py        # can your local model do the agents' jobs?
 ```
+
+## Licence
+
+[MIT](LICENSE). The papers' own repos keep their own licences.

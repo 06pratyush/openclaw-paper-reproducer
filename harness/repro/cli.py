@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import gpu, probe, profiles, runs, setup, tools
+from . import gpu, probe, profiles, report, runs, setup, tools
 from .case import Case
 from .ollama import Ollama
 
@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--vram-gb", type=float, help="pretend the GPU has this much memory")
     tool = commands.add_parser("tool", help="what the OpenClaw plugin calls; parameters are JSON on standard input")
     tool.add_argument("tool", choices=list(tools.TOOLS))
-    for name in ("env", "edit", "approve", "attempt", "verify"):
+    for name in ("env", "edit", "approve", "attempt", "verify", "publish"):
         sub = commands.add_parser(name)
         sub.add_argument("case")
         if name in ("env", "edit"):
@@ -52,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
                   "vram_mib": entry["size_vram"] // 2**20, "on_gpu_percent": entry["size_vram"] * 100 // entry["size"]}
         if args.name == "setup":
             result["config"] = str(setup.write(choice, client.url))
+            result["telegram"] = "on" if setup.telegram(setup.settings(setup.ROOT / ".env")) else "off, no .env"
     elif args.name == "triage":
         card, ram = gpu.pick(gpu.detect()), probe.ram_mb()
         if args.vram_gb is not None:
@@ -74,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
             result = runs.decide(case, args.hash, "allow")
         elif args.name == "attempt":
             result = runs.attempt(case)
+        elif args.name == "publish":
+            result = {"published": str(report.publish(case, setup.ROOT / "samples"))}
         else:
             result = runs.verify(case)
     print(json.dumps(result, indent=2))

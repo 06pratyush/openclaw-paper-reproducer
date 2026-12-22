@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from repro import case as cases
-from repro import container, downloads, envspec, gpu, guard, imports, notebook, runs, tools, verdict
+from repro import container, downloads, envspec, gpu, guard, imports, notebook, profiles, runs, setup, tools, verdict
 from repro import report as reports
 from repro.case import Case, changes, check_claim
 
@@ -598,6 +598,45 @@ class Steering(ToolSetup, unittest.TestCase):
         self.assertEqual(tools.call("start", {"demo": "slicegpt-6b7", "mode": "auto"})["next"], "report")
         self.assertIn("abandoned", case.result()["reason"])
         self.assertEqual(Case.current().result()["verdict"], "not_attempted")
+
+
+class Publish(Setup, unittest.TestCase):
+    def test_the_record_is_copied_without_the_serial_number_and_never_replaced(self):
+        case, samples = self.open("auto"), self.home / "samples"
+        with self.assertRaisesRegex(RuntimeError, "verdict and a report"):
+            reports.publish(case, samples)
+        case.log("gpu", name="RTX", uuid="GPU-1234")
+        case.close({"verdict": "failed", "reason": "x"}, gpu={"name": "RTX", "uuid": "GPU-1234"})
+        reports.write(case, "It failed.")
+        target = reports.publish(case, samples)
+        self.assertEqual((target.name, sorted(f.name for f in target.iterdir())), ("toy-auto", ["attempts.jsonl", "report.md", "run.json"]))
+        everything = "".join(f.read_text() for f in target.iterdir())
+        self.assertNotIn("GPU-1234", everything)
+        self.assertEqual((json.loads((target / "run.json").read_text())["case"], everything.count('"RTX"')), (case.folder.name, 2))
+        with self.assertRaisesRegex(RuntimeError, "already published"):
+            reports.publish(case, samples)
+
+
+class Telegram(unittest.TestCase):
+    def test_only_one_person_can_write_and_approve_and_the_token_stays_out(self):
+        env = {"TELEGRAM_BOT_TOKEN": "secret", "TELEGRAM_USER_ID": "123"}
+        made = setup.config(profiles.Choice(0, "m", 1024), "http://x", "t", env)
+        chat = made["channels"]["telegram"]
+        self.assertEqual((chat["dmPolicy"], chat["allowFrom"], chat["execApprovals"]["approvers"]), ("allowlist", ["123"], ["123"]))
+        self.assertNotIn("secret", json.dumps(made))
+        self.assertNotIn("channels", setup.config(profiles.Choice(0, "m", 1024), "http://x", "t"))
+
+    def test_half_filled_or_named_users_are_refused(self):
+        for env in ({"TELEGRAM_BOT_TOKEN": "x"}, {"TELEGRAM_USER_ID": "1"}, {"TELEGRAM_BOT_TOKEN": "x", "TELEGRAM_USER_ID": "@me"}):
+            with self.assertRaisesRegex(ValueError, "must be a number"):
+                setup.telegram(env)
+
+    def test_env_file(self):
+        self.assertEqual(setup.settings(Path(__file__).parent.parent / ".env.example"), {})
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / ".env"
+            file.write_text('# note=1\nA="1:x=y"\nB=\n')
+            self.assertEqual(setup.settings(file), {"A": "1:x=y"})
 
 
 class Execute(unittest.TestCase):

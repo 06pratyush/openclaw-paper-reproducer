@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+from pathlib import Path
 
 from .case import Case, changes
 
@@ -139,3 +140,22 @@ def write(case: Case, text: str) -> dict:
     full = f"{table}\n\n## In short\n\n{text.strip()}\n\n*Written by a local model. Everything above this section comes from the harness.*\n"
     (case.notes / "report.md").write_text(full, encoding="utf-8")
     return {"status": "saved", "verdict": VERDICTS[result["verdict"]], "reason": result["reason"], "next": "done"}
+
+
+def publish(case: Case, samples: Path) -> Path:
+    """Copy the record of a finished case. A published result is never replaced, so a bad run cannot be swapped for a better one."""
+    result, text = case.result(), case.notes / "report.md"
+    if result is None or not text.exists():
+        raise RuntimeError("only a case with a verdict and a report can be published")
+    target = samples / f"{result['claim']['id']}-{result['claim']['mode']}"
+    if target.exists():
+        raise RuntimeError(f"{target} is already published")
+
+    def clean(value):  # The GPU's serial number identifies the machine and proves nothing.
+        return {k: clean(v) for k, v in value.items() if k != "uuid"} if isinstance(value, dict) else value
+
+    target.mkdir(parents=True)
+    (target / "report.md").write_text(text.read_text(encoding="utf-8"), encoding="utf-8")
+    (target / "run.json").write_text(json.dumps({"case": case.folder.name, **clean(result)}, indent=2) + "\n", encoding="utf-8")
+    (target / "attempts.jsonl").write_text("".join(json.dumps(clean(e)) + "\n" for e in case.events()), encoding="utf-8")
+    return target

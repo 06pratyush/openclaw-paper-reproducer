@@ -54,6 +54,8 @@ with the [NVIDIA container toolkit](https://docs.nvidia.com/datacenter/cloud-nat
 In WSL, clone into your Linux home folder. OpenClaw refuses to load plugins from `/mnt/c`.
 
 ```bash
+git clone https://github.com/06pratyush/openclaw-paper-reproducer.git ~/openclaw-paper-reproducer
+cd ~/openclaw-paper-reproducer
 npm install -g openclaw@2026.12.17 --allow-scripts=openclaw
 ollama pull qwen3.5:4b                 # 8 GB cards; see the table below for larger ones
 
@@ -78,6 +80,20 @@ bash openclaw/run.sh agent --agent lead --message "Reproduce sgc in auto mode."
 ```
 
 This uses its own config in `~/.paper-reproducer/openclaw` and leaves your `~/.openclaw` alone.
+
+### Telegram (optional)
+
+Create a bot with [@BotFather](https://t.me/BotFather), then:
+
+```bash
+cp .env.example .env                   # fill in the bot token and your own numeric user ID
+python3 -m repro setup                 # should now say "telegram": "on"
+bash openclaw/run.sh gateway run
+```
+
+Write to your bot as you would in the terminal. Approval questions arrive there with buttons. Only your account can use
+the bot or approve, and the token stays in `.env`. This has been checked against OpenClaw's config rules, not yet with
+a real bot.
 
 | GPU memory | Model | Context |
 | --- | --- | --- |

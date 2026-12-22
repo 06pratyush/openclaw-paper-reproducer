@@ -1,7 +1,7 @@
 """The actions agents can take. Each one works on the current case and returns plain data.
 
-The plugin exposes these under the same names. `gate` and `decide` belong to the plugin's
-approval hook; no agent has a tool for them.
+The plugin exposes these under the same names. `gate`, `decide` and `ended` belong to the plugin's
+own hooks; no agent has a tool for them.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from . import gpu, guard, imports, probe, profiles, report, runs, triage
+from . import claims, gpu, guard, imports, probe, profiles, report, runs, triage
 from .case import Case, edit_text
 from .ollama import Ollama
 
@@ -20,15 +20,23 @@ DEMOS = Path(__file__).resolve().parents[2] / "demos"
 # What the lead does for each step, word for word. A small model follows this far better than a table in its prompt.
 _SPAWN = 'Call sessions_spawn with agentId "{}" and task "{}" Then call sessions_yield.'
 STEPS = {
+    "scout": _SPAWN.format("scout", "Submit one result of this paper to check."),
+    "confirm": "Call repro_confirm. It asks the user whether this is the right result to check.",
     "reader": _SPAWN.format("reader", "Work out the environment for this paper."),
     "fixer": _SPAWN.format("fixer", "The last attempt failed. Submit one fix."),
     "report": _SPAWN.format("reporter", "Write the report."),
     "attempt": "Call repro_attempt.",
     "verify": "The code ran, but no result is confirmed yet, so do not tell the user one. Call repro_verify.",
-    "done": "Tell the user the verdict, its `meaning`, the `reason` and what `code` says, in a few plain sentences. Then stop.",
+    "done": "Tell the user the verdict, its `meaning`, the `reason` and what `code` says, in a few plain sentences.",
 }
+WAIT = ("A run of this case is going on right now. Do not call another tool. Tell the user that it is still running, and that the result comes "
+        "in this chat.")
+LAST = ' Your last sentence is: "For another paper, type /new first."'
+SHOW_EDIT = ' Your last sentence is: "To see that edit and decide yourself, type /new, and then: Reproduce {} in step mode."'
 # What the other three agents are told. An agent that is done must hear it, or it goes on looking for more to fix.
 WORK = {
+    "scout": "Call repro_submit_claim with one result from these lists. Take its command from `commands`, its value and quote from "
+             "`results`, and its label from `labels`. All four must belong to the same experiment. Once it is accepted, stop.",
     "reader": "Submit the environment with repro_submit_environment. Once it is accepted, stop.",
     "fixer": "Submit one fix for the error in last_attempt. Once it is accepted, stop.",
     "report": "Submit the report with repro_submit_report, then stop.",
@@ -36,6 +44,12 @@ WORK = {
 STOP = "Your part is done. Do not call another tool. Reply with one sentence that says what you did."
 UNASKED = ("Do not call any tool now. Tell the user: the approval question could not be shown. Open this chat in Telegram, "
            "in the OpenClaw dashboard or with openclaw/run.sh chat, keep it open, and write: continue")
+# OpenClaw does not send an agent on that has used a plugin's tools, so the reminder has to be the last thing that it reads.
+SUBMIT = "Now call repro_submit_claim. Do not describe your choice in a reply first: nobody reads it, and a reply ends your work."
+ASK_USER = ('Write to the user: "Nothing was run: {reason}. Which result of the paper should I check, and which command prints it?" When they '
+            "answer, call repro_start with `paper` {repo}, `mode` {mode}, and their answer in `wanted`.")
+SURPRISES = ("Nobody has tried this paper here before. A run stops after 30 minutes, when the GPU's memory is too small, or when the disk is "
+             "nearly full")
 MAX_LINES, MAX_CHARS, MAX_MATCHES, MAX_FILES = 120, 6000, 25, 120
 
 
@@ -58,30 +72,85 @@ def open_case(claim: dict, mode: str) -> tuple[Case, triage.Decision]:
     return case, decision
 
 
-def start(demo: str, mode: str) -> dict:
-    known = sorted(p.stem for p in DEMOS.glob("*.json"))
-    if demo not in known:
-        return {"status": "rejected", "problems": [f"unknown paper {demo!r}; choose one of: {', '.join(known)}"]}
+def unknown_needs(card: gpu.Gpu | None, ram: int | None) -> dict:
+    """For a paper nobody has measured: all of the machine that the experiment can have."""
+    # Asking for most of the card makes the harness unload the agents' model first.
+    return {"vram_mib": int(card.total_mib * 0.7) if card else 0, "ram_mb": max(4000, int((ram or 8000) * 0.8)), "cpu_path": True}
+
+
+def open_draft(source: str, mode: str, wanted: str) -> tuple[Case, list[str]]:
+    """A case for any paper with public code. What to check is still open."""
+    known, text = claims.draft(source, wanted)
+    card, ram = gpu.pick(gpu.detect()), probe.ram_mb()
+    case = Case.draft(known, mode)
+    needs = unknown_needs(card, ram)
+    decision = triage.decide({**needs, "ram_mb": 0}, card, probe.disk_free_mb(Case.home()), mode == "step", ram)
+    case.log("triage", **asdict(decision))
+    if decision.status == "not_attempted":
+        case.close({"verdict": "not_attempted", "reason": "; ".join(decision.reasons)})
+        return case, decision.reasons
+    try:
+        runs.fetch(case)
+    except RuntimeError as err:
+        case.close({"verdict": "not_attempted", "reason": f"the repo could not be downloaded: {err}"})
+        raise
+    with tempfile.TemporaryDirectory() as folder:
+        repo = runs.checkout(case, Path(folder) / "repo")
+        if not known["title"] and (about := claims.paper_of(repo)):
+            text = about["text"]
+            case.set_draft({**case.claim(), "paper": about["paper"], "title": about["title"]})
+        if not any(repo.rglob("*.py")) and not any(repo.rglob("*.ipynb")):
+            case.close({"verdict": "not_attempted", "reason": "the repo has no Python code"})
+            return case, []
+    if text:
+        (case.folder / claims.PAPER.lower()).write_text(text, encoding="utf-8")
+    warnings = [*decision.reasons, SURPRISES] + ([busy] if (busy := profiles.busy(card, Ollama())) else [])
+    case.warn(warnings)
+    return case, warnings
+
+
+def start(paper: str, mode: str, wanted: str = "") -> dict:
+    """`paper` is a name from demos/, or a link to any paper's code on GitHub or to the paper on arXiv."""
+    known = {p.stem for p in DEMOS.glob("*.json")}
+    demo = paper.strip().lower()
+    link = None if demo in known else claims.link(paper) or paper.strip()
     try:
         previous = Case.current()
     except RuntimeError:
         previous = None
     if previous and not previous.result():
-        claim = previous.claim()
-        if (claim["id"], claim["mode"]) == (demo, mode):
+        claim, asked = previous.claim(), " ".join(wanted.split())
+        if link:
+            number = claims.ARXIV.search(paper)
+            same = link == claim["repo"] or (number is not None and number[1] in claim["paper"])
+            same = same and asked in ("", previous.wanted())
+        else:
+            same = claim["id"] == demo and not claim.get("open")
+        if same and claim["mode"] == mode:
             return brief()  # Asked twice, or picked up again after a crash.
+    if link:
+        try:
+            case, reasons = open_draft(paper, mode, wanted)
+        except (ValueError, RuntimeError) as err:
+            return {"status": "rejected", "problems": [str(err)], "do": f"Do not call another tool. Tell the user: {err}. These also work by "
+                                                                       f"name: {', '.join(sorted(known))}."}
+    else:
+        case, decision = open_case(json.loads((DEMOS / f"{demo}.json").read_text(encoding="utf-8")), mode)
+        reasons = decision.reasons
+    if previous and not previous.result():
         # Every case ends with a verdict on disk, so none can be dropped quietly.
-        previous.close({"verdict": "failed", "reason": f"abandoned: {demo} was started before this case finished"})
-    case, decision = open_case(json.loads((DEMOS / f"{demo}.json").read_text(encoding="utf-8")), mode)
+        previous.close({"verdict": "failed", "reason": f"abandoned: {link or demo} was started before this case finished"})
     case.make_current()
-    return {**brief(), **({"tell_the_user": decision.reasons} if decision.reasons else {})}
+    return {**brief(), **({"tell_the_user": reasons} if reasons else {})}
 
 
 def _next(case: Case) -> str:
     """The one step that makes sense now. A small model follows this better than a flow chart."""
     last = case.last_attempt()
     if case.result():
-        return "report" if not (case.notes / "report.md").exists() else "done"
+        return "report" if case.is_frozen() and not (case.notes / "report.md").exists() else "done"
+    if not case.is_frozen():
+        return "confirm" if case.proposal() else "scout"
     if case.environment() is None:
         return "reader"
     if last is None or last["state"] != case.state():
@@ -101,7 +170,10 @@ def _result(result: dict) -> dict:
 
 def _about(claim: dict) -> dict:
     # Without the title, a model made one up from the short name.
-    return {"paper": claim.get("title", claim["paper"]), "claim": f"{claim['value']} (allowed gap {claim['tolerance']}). {claim.get('source', '')}"}
+    title = claim.get("title") or claim["paper"]
+    if "value" not in claim:
+        return {"paper": title, "code": claim["repo"]}
+    return {"paper": title, "claim": f"{claim['value']} (allowed gap {claim['tolerance']}). {claim.get('source', '')}"}
 
 
 def brief() -> dict:
@@ -109,17 +181,42 @@ def brief() -> dict:
     case = Case.current()
     claim, last, step = case.claim(), case.last_attempt(), _next(case)
     found = {"case": case.folder.name, **_about(claim), "attempts": last["number"] if last else 0, "next": step, "do": STEPS[step]}
-    if step in ("attempt", "verify") and case.was_unasked():
+    if step in ("confirm", "attempt", "verify") and case.was_unasked():
         found["do"] = UNASKED
-    if step == "done":
+    if case.is_busy():
+        found |= {"next": "wait", "do": WAIT}
+    elif step == "done":
         found["result"] = _result(case.result())
-        found["report"] = str(case.notes / "report.md")
+        if case.is_frozen():
+            found["report"] = str(case.notes / "report.md")
+            found["do"] += SHOW_EDIT.format(claim["repo"] if claim.get("open") else claim["id"]) if case.result().get("refused_edit") else LAST
+        else:
+            ask = ASK_USER.format(reason=case.result()["reason"], repo=claim["repo"], mode=claim["mode"])
+            found["do"] = ask if case.result().get("ask") else "Tell the user the `reason`. Then stop."
     return found
 
 
 def _imports(case: Case) -> list[str]:
     with tempfile.TemporaryDirectory() as folder:
         return imports.outside(runs.checkout(case, Path(folder) / "repo"), case.claim()["command"])
+
+
+def _choices(case: Case) -> dict:
+    """What the scout picks from. A small model picks well from a list, and gets lost in a repo."""
+    with tempfile.TemporaryDirectory() as folder:
+        repo = runs.checkout(case, Path(folder) / "repo")
+        found = {"commands": claims.commands(repo), "results": claims.results(repo)}
+        run = "\n".join(line.split("   (")[0] for line in found["commands"])
+        found |= {"labels": claims.labels(repo, run), "prints": claims.prints(repo, run)[:12]}
+    if len(found["results"]) < 3 and (text := case.paper_text()):
+        found["results"] += claims.paper_results(text)
+    if wanted := case.claim().get("wanted"):
+        found = {"wanted": f"The user said: {wanted}", **found}
+    return {**found, "then": SUBMIT}
+
+
+def _reminder(case: Case) -> dict:
+    return {"then": SUBMIT} if _next(case) == "scout" else {}
 
 
 def _in_package(name: str) -> str:
@@ -131,7 +228,9 @@ def status() -> dict:
     case = Case.current()
     claim, last, result = case.claim(), case.last_attempt(), case.result()
     step = _next(case)
-    found = {"do": WORK.get(step, STOP), "case": case.folder.name, **_about(claim), "command": claim["command"],
+    if not case.is_frozen():
+        return {"do": WORK.get(step, STOP), "case": case.folder.name, **_about(claim), **(_choices(case) if step == "scout" else {})}
+    found = {"do": WORK.get(step, STOP), "case": case.folder.name, **_about(claim), "command": claims.run_line(claim),
              "environment": case.environment(),
              "edits": [p["path"] for p in case.patches()]}
     if step == "reader":
@@ -165,6 +264,9 @@ def _done(result: dict) -> dict:
 
 def read(path: str = ".", start_line: int = 1) -> dict:
     """Part of a file, or the list of files for a folder."""
+    own = Case.current().paper_text()
+    if own and path.strip("./").upper() == claims.PAPER.upper():
+        return _part(claims.PAPER, own, start_line)
     with tempfile.TemporaryDirectory() as folder:
         repo = runs.checkout(Case.current(), Path(folder) / "repo")
         target = guard.resolve(repo, path)
@@ -173,14 +275,17 @@ def read(path: str = ".", start_line: int = 1) -> dict:
             example = next((f for f in files if Path(f).name.lower().startswith("readme")), files[0] if files else "README.md")
             # Without this, a small model asked for the same list 20 times in a row.
             return {"do": f'To see what is in a file, call repro_read with its path, such as {{"path": "{example}"}}',
-                    "files": files[:MAX_FILES], "not_shown": max(0, len(files) - MAX_FILES)}
+                    "files": ([claims.PAPER] if own else []) + files[:MAX_FILES], "not_shown": max(0, len(files) - MAX_FILES)}
         if not target.is_file():
             raise ValueError(f"no such file: {path}")
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
-    first = max(1, start_line)
+        return _part(path, target.read_text(encoding="utf-8", errors="replace"), start_line)
+
+
+def _part(path: str, content: str, start_line: int) -> dict:
+    lines, first = content.splitlines(), max(1, start_line)
     text = "\n".join(lines[first - 1:first - 1 + MAX_LINES])[:MAX_CHARS]
     shown = first + text.count("\n")
-    return {"path": path, "lines": f"{first}-{shown} of {len(lines)}", "text": text}
+    return {"path": path, "lines": f"{first}-{shown} of {len(lines)}", "text": text, **_reminder(Case.current())}
 
 
 def search(text: str) -> dict:
@@ -197,7 +302,20 @@ def search(text: str) -> dict:
             for number, line in enumerate(content.decode("utf-8", errors="replace").splitlines(), 1):
                 if text.lower() in line.lower():
                     matches.append(f"{file.relative_to(repo).as_posix()}:{number}: {line.strip()[:160]}")
-    return {"matches": matches[:MAX_MATCHES], "not_shown": max(0, len(matches) - MAX_MATCHES)}
+    matches += [f"{claims.PAPER}:{number}: {line.strip()[:160]}" for number, line in enumerate(Case.current().paper_text().splitlines(), 1)
+                if text.lower() in line.lower()]
+    return {"matches": matches[:MAX_MATCHES], "not_shown": max(0, len(matches) - MAX_MATCHES), **_reminder(Case.current())}
+
+
+def submit_claim(command: str = "", value: str = "", quote: str = "", label: str = "", not_found: str = "") -> dict:
+    case = Case.current()
+    if not_found and not (command and value):
+        return _done(runs.no_claim(case, not_found))
+    return _done(runs.propose_claim(case, command, value, quote, label, unknown_needs(gpu.pick(gpu.detect()), probe.ram_mb())))
+
+
+def confirm() -> dict:
+    return {**runs.confirm(Case.current()), **brief()}
 
 
 def submit_environment(**changes) -> dict:
@@ -230,6 +348,12 @@ def submit_report(text: str) -> dict:
     return _done(report.write(Case.current(), text))
 
 
+def ended(agent: str) -> dict:
+    """An agent has stopped. If its step is still open, it has submitted nothing that counts."""
+    case = Case.current()
+    return runs.gave_up(case, agent) if {"report": "reporter"}.get(step := _next(case), step) == agent else {"status": "done"}
+
+
 def gate(action: str) -> dict | None:
     case = Case.current()
     try:
@@ -244,12 +368,13 @@ def decide(hash: str, decision: str) -> dict:
     return runs.decide(Case.current(), hash, decision)
 
 
-TOOLS = {f.__name__: f for f in (start, brief, status, read, search, submit_environment, submit_edit, attempt, verify,
-                                 submit_report, gate, decide)}
+TOOLS = {f.__name__: f for f in (start, brief, status, read, search, submit_claim, confirm, submit_environment, submit_edit, attempt, verify,
+                                 submit_report, ended, gate, decide)}
 
 
 def call(name: str, params: dict):
     """Run a tool. Problems the agent can act on come back as data, not as a crash."""
+    profiles.spare_ram(Ollama())
     try:
         return TOOLS[name](**params)
     except (RuntimeError, ValueError, OSError, TypeError) as err:

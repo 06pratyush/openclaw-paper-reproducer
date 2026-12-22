@@ -2,6 +2,7 @@
 
     python3 bench/run.py [task ...] [--repeat 3]
 
+Scout tasks start from the link to a paper's code, and most of these repos were never used while the project was built.
 Reader tasks start from a clean case. Fixer tasks start from a failure seen in an earlier run,
 saved in bench/errors/. Only the agent's submission is checked, and no paper is run. The one check that has to execute
 an agent's edit does that in an empty container without a network.
@@ -76,6 +77,13 @@ def epoch_edit(case: Case) -> bool:
                           input=guard.apply(text, edit["old"], edit["new"]), text=True, capture_output=True).returncode == 0
 
 
+def claims_one_of(*known):
+    """Whether the scout's choice is a result that the authors report for that very command."""
+    return lambda case: bool(got := case.proposal()) and any(
+        got["value"] in values and re.search(command, got["command"]) and re.search(label, got["metric"]["label"], re.I)
+        for values, command, label in known)
+
+
 CONFLICT = {"python": "3.11", "pip": ["numpy", "scipy", "networkx==1.11", "scikit-learn", "hyperopt==0.1.1", "torch"]}
 SGC = {"python": "3.12", "pip": ["torch==2.8.0", "numpy", "scipy", "networkx==1.11", "scikit-learn", "hyperopt==0.1.1"]}
 WHISPER = {"python": "3.11", "pip": ["more-itertools", "numba", "numpy", "tiktoken", "torch", "tqdm", "triton>=2.0.0", "jiwer",
@@ -84,6 +92,18 @@ RESNET = {"python": "3.11", "pip": ["torch", "torchvision", "numpy"]}
 
 # name: demo, agent, starting environment, saved failure and what the harness called it, check
 TASKS = {
+    "find-sgc": ("https://github.com/Tiiiger/SGC", "scout", None, None, "", claims_one_of(
+        (["81.0"], "citation.py.*cora", "test acc"), (["71.9"], "citation.py.*citeseer", "test acc"), (["78.9"], "citation.py.*pubmed", "test acc"),
+        (["94.9"], "reddit.py", "test"))),
+    "find-gat": ("https://github.com/Diego999/pyGAT", "scout", None, None, "", claims_one_of((["84.2", "85.3", "83.0"], "train.py", "accuracy=$"))),
+    "find-vgae": ("https://github.com/zfjsail/gae-pytorch", "scout", None, None, "", claims_one_of(
+        (["91.4"], "gae/train.py", "roc"), (["92.6"], "gae/train.py", "ap"))),
+    "find-hgcn": ("https://github.com/HazyResearch/hgcn", "scout", None, None, "", claims_one_of(
+        (["93.79"], "lp.*cora.*HGCN", "test_roc"), (["95.17"], "lp.*pubmed.*HGCN", "test_roc"), (["87.14"], "lp.*disease_lp.*HGCN", "test_roc"),
+        (["97.43"], "lp.*airport.*HGCN", "test_roc"), (["76.77"], "nc.*disease_nc.*HGCN", "test_(acc|f1)"))),
+    "find-wrn": ("https://github.com/meliketoy/wide-resnet.pytorch", "scout", None, None, "", claims_one_of(
+        (["96.21"], "main.py.*28.*10.*cifar10(?!0)", "acc@1"), (["96.55"], "main.py.*28.*20.*cifar10(?!0)", "acc@1"), (["96.27"], "main.py.*28.*10.*0.3.*cifar10(?!0)", "acc@1"),
+        (["81.02", "81.49"], "main.py.*28.*10.*cifar100", "acc@1"))),
     "read-sgc": ("sgc", "reader", None, None, "", lists("torch", "numpy", "scipy", "networkx", "scikit-learn")),
     "read-resnet20": ("resnet20", "reader", None, None, "", lists("torch", "torchvision")),
     "read-pygcn": ("pygcn", "reader", None, None, "", lists("torch", "numpy", "scipy")),
@@ -93,13 +113,17 @@ TASKS = {
     "fix-torchaudio": ("whisper", "fixer", WHISPER, "torchaudio.txt", "", torchaudio_fixed),
     "fix-epoch": ("resnet20", "fixer", RESNET, "epoch.txt", "", epoch_edit),
 }
-MESSAGES = {"reader": "Work out the environment for this paper.", "fixer": "The last attempt failed. Submit one fix."}
+MESSAGES = {"scout": "Submit one result of this paper to check.",
+            "reader": "Work out the environment for this paper.", "fixer": "The last attempt failed. Submit one fix."}
 
 
 def run(name: str, number: int) -> dict:
     demo, agent, environment, error, problem, check = TASKS[name]
-    claim = json.loads((ROOT / "demos" / f"{demo}.json").read_text(encoding="utf-8"))
-    case, _ = tools.open_case({**claim, "id": f"{name}-{number}"}, "step")
+    if agent == "scout":
+        case, _ = tools.open_draft(demo, "step", "")
+    else:
+        claim = json.loads((ROOT / "demos" / f"{demo}.json").read_text(encoding="utf-8"))
+        case, _ = tools.open_case({**claim, "id": f"{name}-{number}"}, "step")
     case.make_current()
     if environment:
         set_up = tools.submit_environment(**environment)
@@ -112,9 +136,12 @@ def run(name: str, number: int) -> dict:
     subprocess.run(["bash", str(ROOT / "openclaw" / "run.sh"), "agent", "--local", "--agent", agent, "--session-id",
                     case.folder.name, "--message", MESSAGES[agent], "--timeout", "300"],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=360)
-    changed = case.state() != before
-    return {"task": name, "run": number, "passed": changed and bool(check(case)), "seconds": round(time.monotonic() - started),
-            "environment": case.environment(), "edit": case.pending_edit()}
+    changed, seconds = case.state() != before or case.proposal() is not None, round(time.monotonic() - started)
+    if agent == "scout":
+        got = case.proposal() or {"metric": {}}
+        return {"task": name, "run": number, "passed": bool(check(case)), "seconds": seconds, "label": got["metric"].get("label"),
+                **{k: got.get(k) for k in ("command", "value", "source")}}
+    return {"task": name, "run": number, "passed": changed and bool(check(case)), "seconds": seconds, "environment": case.environment(), "edit": case.pending_edit()}
 
 
 def main() -> None:

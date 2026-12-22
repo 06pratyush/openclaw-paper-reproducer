@@ -29,6 +29,10 @@ def main(argv: list[str] | None = None) -> int:
     for sub in (check, start):
         sub.add_argument("claim")
         sub.add_argument("--mode", choices=["step", "auto"], default="step")
+    find = commands.add_parser("find", help="open a case for any paper: give the GitHub link of its code, or its arXiv link")
+    find.add_argument("link")
+    find.add_argument("--mode", choices=["step", "auto"], default="step")
+    find.add_argument("--wanted", default="", help="which result to check, such as '82.5%% on Cora'")
     check.add_argument("--vram-gb", type=float, help="pretend the GPU has this much memory")
     tool = commands.add_parser("tool", help="what the OpenClaw plugin calls; parameters are JSON on standard input")
     tool.add_argument("tool", choices=list(tools.TOOLS))
@@ -62,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.name == "start":
         case, decision = tools.open_case(_claim(args.claim), args.mode)
         result = {"case": str(case.folder), **asdict(decision)}
+    elif args.name == "find":
+        result = tools.start(args.link, args.mode, args.wanted)
     elif args.name == "tool":
         result = tools.call(args.tool, json.loads(sys.stdin.read() or "{}"))
     else:

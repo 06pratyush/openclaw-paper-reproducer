@@ -15,13 +15,20 @@ const describe = (papers: string[]): Record<string, Tool> => ({
     agents: ["lead"],
     description: "Open a case for one paper. Checks first whether this machine can run it.",
     properties: {
-      demo: { type: "string", enum: papers, description: "The paper to reproduce" },
+      paper: text(
+        `The GitHub or arXiv link from the user's message, copied exactly, or both if they sent both. Only these papers also work by name: ${papers.join(", ")}`,
+      ),
       mode: { type: "string", enum: ["step", "auto"], description: "step asks a person before each run; auto does not" },
+      wanted: text("Only if the user named a result, number or command to check: their words, copied exactly"),
     },
-    required: ["demo", "mode"],
+    required: ["paper", "mode"],
+  },
+  confirm: {
+    agents: ["lead"],
+    description: "Ask the user whether the result that the scout found is the right one to check. Then it is frozen.",
   },
   status: {
-    agents: ["lead", "reader", "fixer", "reporter"],
+    agents: ["lead", "scout", "reader", "fixer", "reporter"],
     description: "Where the case stands and the next step to take.",
   },
   attempt: {
@@ -33,15 +40,26 @@ const describe = (papers: string[]): Record<string, Tool> => ({
     description: "Final offline check that issues the verdict. Only after a successful attempt.",
   },
   read: {
-    agents: ["reader", "fixer"],
+    agents: ["scout", "reader", "fixer"],
     description: "Read part of a file in the paper's repo. Without a path, lists the files.",
     properties: { path: text("Path inside the repo, such as README.md"), start_line: { type: "integer", minimum: 1 } },
   },
   search: {
-    agents: ["reader", "fixer"],
+    agents: ["scout", "reader", "fixer"],
     description: "Find lines in the paper's repo that contain some text.",
     properties: { text: text("Exact text to look for") },
     required: ["text"],
+  },
+  submit_claim: {
+    agents: ["scout"],
+    description: "Submit the one result to check. Everything is compared with the repo and the paper.",
+    properties: {
+      command: text("The command that prints the result, copied from the README, with real values instead of placeholders"),
+      value: text("The number that the authors report for this command, such as 81.5"),
+      quote: text("The whole line of the README or paper that has this number, copied exactly"),
+      label: text("The words that the code prints right before the number, such as 'Test accuracy:'"),
+      not_found: text("Only if no result can be checked: why, in one sentence. Then leave the other fields out"),
+    },
   },
   submit_environment: {
     agents: ["reader", "fixer"],
@@ -50,7 +68,7 @@ const describe = (papers: string[]): Record<string, Tool> => ({
       python: { type: "string", enum: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"] },
       pip: list('Every pip package the code needs, such as ["torch", "numpy<2"]'),
       apt: list("Debian system packages, only if the code needs them"),
-      env: { type: "object", additionalProperties: { type: "string" }, description: "Environment variables, rarely needed" },
+      env: { type: "object", additionalProperties: { type: "string" }, description: "Environment variables, only if the code needs them, such as {\"DATA_DIR\": \"/work/data\"}. The repo is at /work" },
     },
   },
   submit_edit: {
@@ -104,7 +122,7 @@ export default definePluginEntry({
       const make = (agent: string) => {
         const allowed = tool.agents.includes(agent);
         // A sub-agent only gets tools its caller also had when it was spawned. So the lead must be offered
-        // all nine, and the ones that are not its job refuse to run.
+        // all of them, and the ones that are not its job refuse to run.
         if (!allowed && agent !== "lead") return null;
         const only = tool.agents.join(" or ");
         return {
@@ -129,22 +147,34 @@ export default definePluginEntry({
     }
 
     // A small model sometimes ends its turn with its step still open: the lead when an agent comes back with
-    // bad news, the fixer when it has only described a fix. It is then sent on, once for each step.
+    // bad news, the fixer when it has only described a fix. It is then sent on, once for each step and agent.
     const working = new Set<string>(); // sub-agents that have not come back
     let onCase = false; // the lead's turn is about a case, not some other question from the user
+    let ended = 0; // sub-agents that came back, so that the lead is sent on after each one
     let unasked = false; // a question reached nobody, so the lead has to stop and say so
     let reminded = false; // the lead was told that it had not answered
-    const agents = ["reader", "fixer", "reporter"];
+    const agents = ["scout", "reader", "fixer", "reporter"];
     const openStep = async () => {
       const now = await harness("brief", {});
-      // The agent whose turn it is, or a step of the lead's own: attempt, verify, done.
-      return { owner: now.next === "report" ? "reporter" : now.next, do: now.do, key: `${now.case} ${now.next} ${now.attempts}` };
+      // The agent whose turn it is, or a step of the lead's own: confirm, attempt, verify, done.
+      return { owner: now.next === "report" ? "reporter" : now.next, do: now.do, key: `${now.case} ${now.next} ${now.attempts} ${ended}` };
     };
     api.on("subagent_spawned", (event) => {
       working.add(event.childSessionKey);
       onCase = true;
     });
-    api.on("subagent_ended", (event) => void working.delete(event.targetSessionKey));
+    api.on("subagent_ended", async (event) => {
+      working.delete(event.targetSessionKey);
+      // OpenClaw stops an agent that makes the same call 20 times. When a run was cancelled or the model could not be reached,
+      // nobody is at fault, and the same step can go on later.
+      const stopped = event.outcome === "timeout" || /times in a row/.test(event.error ?? "");
+      if (!stopped && (event.outcome ?? "ok") !== "ok") {
+        api.logger.warn(`an agent was cut off (${event.outcome}): ${event.error ?? event.reason}`);
+        return;
+      }
+      ended += 1;
+      await harness("ended", { agent: event.targetSessionKey.split(":")[1] });
+    });
 
     // In Telegram, OpenClaw offers NO_REPLY to an agent that has nothing to say. It sends nothing, so a small model that
     // picks it leaves the user without an answer, or without the verdict.
@@ -158,15 +188,18 @@ export default definePluginEntry({
       const step = await openStep();
       // An agent still counts as working while the lead gets its result, so that only matters if the step is an agent's.
       if (working.size && agents.includes(step.owner)) return;
+      if (step.owner === "wait") return; // The call that is running comes back by itself.
       if (onCase && step.owner && step.owner !== "done") return { text: `This case is not finished. ${step.do}`, key: step.key };
       if (!silent || reminded) return; // A second silence is taken as meant.
-      const text =
-        "The user got no answer, because NO_REPLY sends nothing. If their last message asks for a paper, call repro_start now. " +
-        "If a case has its verdict, tell them the verdict. Otherwise, answer them.";
+      const text = onCase
+        ? `The user got no answer, because NO_REPLY sends nothing. ${step.do}`
+        : "The user got no answer, because NO_REPLY sends nothing. If their last message asks for a paper, call repro_start now. " +
+          "If a case has its verdict, tell them the verdict. Otherwise, answer them.";
       return { text, key: `silent ${runId ?? Date.now()}` };
     };
 
-    // First try to keep the turn going. OpenClaw only does that for an agent that has changed nothing in this turn.
+    // First try to keep the turn going. OpenClaw only does that for an agent that has used no plugin tool in this turn, not
+    // even one that only reads. The harness therefore also puts a reminder into what its tools answer.
     api.on("before_agent_finalize", async (event, context) => {
       const revise = (instruction: string, idempotencyKey: string) =>
         ({ action: "revise" as const, reason: "This is not finished.", retry: { instruction, idempotencyKey } });
@@ -199,9 +232,23 @@ export default definePluginEntry({
       if (!accepted.ok) failed(accepted.error);
     });
 
+    // A small model that is stuck reads the same lines again and again, up to 20 times.
+    const lastRead = new Map<string, { call: string; times: number }>();
+    const isStuck = (session: string, call: string) => {
+      const before = lastRead.get(session);
+      const times = before?.call === call ? before.times + 1 : 1;
+      lastRead.set(session, { call, times });
+      return times > 2;
+    };
+
     api.on("before_tool_call", async (event, context) => {
+      if (event.toolName === "repro_read" || event.toolName === "repro_search") {
+        const stuck = isStuck(context.sessionKey ?? "", event.toolName + JSON.stringify(event.params));
+        const blockReason = "You have this answer already, and it will not change. Call repro_status, and do what its `do` field says.";
+        return stuck ? { block: true, blockReason } : undefined;
+      }
       if (context.agentId === "lead" && event.toolName.startsWith("repro_")) onCase = true;
-      if (event.toolName !== "repro_attempt" && event.toolName !== "repro_verify") return;
+      if (!["repro_confirm", "repro_attempt", "repro_verify"].includes(event.toolName)) return;
       const gate = await harness("gate", { action: event.toolName.slice("repro_".length) });
       unasked = false;
       if (!gate) return;

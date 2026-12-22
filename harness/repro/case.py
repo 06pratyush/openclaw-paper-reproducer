@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from . import claims
+
 try:
     import fcntl
 except ImportError:  # Windows, where only the tests run.
@@ -75,13 +77,12 @@ def check_claim(claim: dict) -> list[str]:
         problems.append(f"bad metric pattern: {err}")
     if claim["runs"] < 1 or (claim["deterministic"] and claim["runs"] < 2):
         problems.append("a deterministic evaluation needs at least 2 runs")
-    if not claim["deterministic"] and "{seed}" not in claim["command"]:
+    if not claim["deterministic"] and "{seed}" not in claim["command"] and not claim.get("unseeded"):
         problems.append("a seeded evaluation needs {seed} in its command")
     for item in claim.get("downloads", []):
         if not (re.fullmatch(r"https://\S+", item["url"]) and re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) and item["path"]):
             problems.append("a download needs an https address, a SHA-256 and a path")
-    frozen = claim["command"] + json.dumps(claim["metric"])
-    if str(claim["value"]) in frozen:
+    if re.search(rf"(?<![\d.]){re.escape(str(claim['value']))}(?!\d|\.\d)", claim["command"] + json.dumps(claim["metric"])):
         problems.append("the claimed number appears in the command or the metric")
     return problems
 
@@ -97,18 +98,29 @@ class Case:
     @classmethod
     def create(cls, claim: dict, mode: str, home: Path | None = None) -> Case:
         problems = check_claim(claim)
-        if mode not in ("step", "auto"):
-            problems.append("mode must be step or auto")
         if problems:
             raise ValueError("; ".join(problems))
-        folder = (home or cls.home()) / "runs" / f"{claim['id']}-{mode}-{time.strftime('%Y%m%d-%H%M%S')}"
+        case = cls._new(claim["id"], mode, home)
+        case.freeze({**claim, "mode": mode})
+        return case
+
+    @classmethod
+    def draft(cls, known: dict, mode: str, home: Path | None = None) -> Case:
+        """A case for an unknown paper. Its claim is still to be found, and then confirmed by a person."""
+        case = cls._new(known["id"], mode, home)
+        case.set_draft({**known, "mode": mode})
+        return case
+
+    @classmethod
+    def _new(cls, name: str, mode: str, home: Path | None) -> Case:
+        if mode not in ("step", "auto"):
+            raise ValueError("mode must be step or auto")
+        folder = (home or cls.home()) / "runs" / f"{name}-{mode}-{time.strftime('%Y%m%d-%H%M%S')}"
         while folder.exists():  # Two in the same second.
             folder = folder.with_name(f"{folder.name}b")
         case = cls(folder)
         for folder in (case.sealed, case.notes, case.folder / "cache" / ".cache"):
             folder.mkdir(parents=True)
-        case._write("claim", {**claim, "mode": mode})
-        case._write("seal", {"claim_sha256": digest(case._read("claim"))})
         case._write("patches", [])
         case._write("approvals", [])
         return case
@@ -135,6 +147,14 @@ class Case:
                     raise RuntimeError("another step of this case is still running; wait for it") from None
             yield
 
+    def is_busy(self) -> bool:
+        """Whether a step is running right now, in this conversation or another one."""
+        try:
+            with self.busy():
+                return False
+        except RuntimeError:
+            return True
+
     def _maybe(self, name: str):
         return self._read(name) if (self.sealed / f"{name}.json").exists() else None
 
@@ -147,7 +167,37 @@ class Case:
         temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
         temporary.replace(target)
 
+    def is_frozen(self) -> bool:
+        return (self.sealed / "seal.json").exists()
+
+    def freeze(self, claim: dict) -> None:
+        if self.is_frozen():
+            raise RuntimeError("the claim is already frozen")
+        self._write("claim", claim)
+        self._write("seal", {"claim_sha256": digest(self._read("claim"))})
+
+    def set_draft(self, known: dict) -> None:
+        self._write("draft", known)
+
+    def wanted(self) -> str:
+        """What the user asked to check, if they said it when they sent the link."""
+        return (self._maybe("draft") or {}).get("wanted", "")
+
+    def proposal(self) -> dict | None:
+        """The claim an agent found. It counts for nothing until a person has confirmed it."""
+        return self._maybe("proposal")
+
+    def propose(self, claim: dict) -> None:
+        self._write("proposal", {**claim, "mode": self._read("draft")["mode"]})
+
+    def paper_text(self) -> str:
+        file = self.folder / "paper.txt"
+        return file.read_text(encoding="utf-8") if file.exists() else ""
+
     def claim(self) -> dict:
+        """The frozen claim. Before that, what is known of the paper: at least its repo, commit and mode."""
+        if not self.is_frozen():
+            return self._read("draft")
         claim = self._read("claim")
         if digest(claim) != self._read("seal")["claim_sha256"]:
             raise RuntimeError("the claim changed after it was frozen")
@@ -233,19 +283,27 @@ class Case:
 
         The hash covers the exact state, so an approval cannot be used for anything else.
         """
+        if action == "confirm":  # Asked in auto mode too: an agent must never choose what counts as success.
+            found = self.proposal()
+            if self.is_frozen() or not found:
+                return None
+            text = claims.question(found, MAX_TEXT - len(as_code("")))
+            return {"title": "Is this the right claim to check?", "text": text, "shown": as_code(text), "edit": False, "hash": digest([action, found])}
+        if not self.is_frozen():
+            return None
         claim, last, edit = self.claim(), self.last_attempt(), self.pending_edit()
         if claim["mode"] == "auto":
             return None
         if action == "verify":
-            title, text = "Run the final check", f"Offline, {claim['runs']} runs: {claim['command']}"
+            title, text = "Run the final check", f"Offline, {claim['runs']} runs: {claims.run_line(claim)}"
         elif edit:
             title, text = "Edit the paper's code, then run it", edit_text(edit)
         else:
             title = f"Attempt {(last or {'number': 0})['number'] + 1}: {claim['id']}"
             spec = self.environment() or {}
-            text = f"Python {spec.get('python')}: {' '.join(spec.get('pip', []))}"
+            text = " ".join([f"Python {spec.get('python')}:", *spec.get("pip", []), *(f"{k}={v}" for k, v in spec.get("env", {}).items())])
             if last is None:
-                text = "\n".join([*(self._maybe("preflight") or []), f"Command: {claim['command']}", text])
+                text = "\n".join([*(self._maybe("preflight") or []), f"Command: {claims.run_line(claim)}", text])
         number = last["number"] if last else 0
         if len(as_code(text)) > MAX_TEXT:  # Never an edit: propose_edit does not let one through that is this long.
             text = text[:MAX_TEXT - 50] + " ..."

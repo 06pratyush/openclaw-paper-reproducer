@@ -11,7 +11,11 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import probe
+
 MAX_LOG_BYTES = 20 * 2**20
+MIN_DISK_MB = 2000  # Below this, a run or a build is stopped. A full disk can take the whole of WSL down.
+DISK_FULL = "stopped because the disk is almost full"
 
 
 @dataclass(frozen=True)
@@ -30,13 +34,13 @@ def image_tag(dockerfile: str) -> str:
 
 
 def run_args(name: str, image: str, work: Path, cache: Path, command: str, gpu_uuid: str | None,
-             online: bool, memory_mb: int) -> list[str]:
-    """Attempts run online with a writable cache. Verification is offline with a read-only cache."""
+             online: bool, memory_mb: int, own_cache: bool = False) -> list[str]:
+    """Attempts run online with a writable cache. Verification is offline, with a cache that is read-only or a copy."""
     args = ["docker", "run", "--rm", "--name", name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--pids-limit", "1024", "--memory", f"{memory_mb}m", "--shm-size", "1g",
             "--network", "bridge" if online else "none",
             "--mount", f"type=bind,src={work},dst=/work",
-            "--mount", f"type=bind,src={cache},dst=/cache" + ("" if online else ",readonly"),
+            "--mount", f"type=bind,src={cache},dst=/cache" + ("" if online or own_cache else ",readonly"),
             "--tmpfs", "/tmp:size=1g"]
     if hasattr(os, "getuid"):
         args += ["--user", f"{os.getuid()}:{os.getgid()}"]
@@ -59,8 +63,15 @@ def execute(args: list[str], timeout_s: float, log: Path, stdin: str | None = No
             subprocess.run(["docker", "kill", name], capture_output=True)
         process.kill()
 
+    def watch_disk() -> None:
+        while not finished.wait(5):
+            if probe.disk_free_mb(log.parent) < MIN_DISK_MB:
+                return stop(DISK_FULL)
+
+    finished = threading.Event()
     timer = threading.Timer(timeout_s, stop, [f"stopped after {timeout_s:.0f}s"])
     timer.start()
+    threading.Thread(target=watch_disk, daemon=True).start()
     size, chunks = 0, []
     try:
         if stdin is not None:
@@ -80,6 +91,7 @@ def execute(args: list[str], timeout_s: float, log: Path, stdin: str | None = No
         raise
     finally:
         timer.cancel()
+        finished.set()
     return Result(code, b"".join(chunks).decode("utf-8", errors="replace"), problem)
 
 

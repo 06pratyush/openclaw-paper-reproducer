@@ -10,6 +10,8 @@ tools=$HOME/.paper-reproducer/tools
 env=$(dirname "${BASH_SOURCE[0]}")/../.env
 [ -f "$env" ] && token=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$env" | tail -n 1 | tr -d "\"' \r")
 [ -n "${token:-}" ] && export TELEGRAM_BOT_TOKEN=$token
+# Without this, OpenClaw revives the conversation that a restart cut off, and it then competes with the new one for the same case.
+export OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE=${OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE:-$(date +%s)}
 if [ "${1:-}" = chat ]; then
   up() { curl -s -o /dev/null --max-time 2 http://127.0.0.1:18790/; }
   if ! up; then
@@ -20,7 +22,8 @@ if [ "${1:-}" = chat ]; then
     for _ in $(seq 90); do up && break; kill -0 "$gateway" 2>/dev/null || break; sleep 1; done
     up || { tail -n 15 "$log" >&2; echo "OpenClaw did not start. The full log is $log" >&2; exit 1; }
   fi
-  openclaw tui --session agent:lead:main
+  # A new conversation each time. The case itself is on disk, and an old conversation only fills a small model's memory.
+  openclaw tui --session "agent:lead:chat-$(date +%m%d-%H%M%S)"
   exit
 fi
 exec openclaw "$@"

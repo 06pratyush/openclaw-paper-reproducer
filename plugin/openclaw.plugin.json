@@ -8,11 +8,13 @@
   "contracts": {
     "tools": [
       "repro_start",
+      "repro_confirm",
       "repro_status",
       "repro_attempt",
       "repro_verify",
       "repro_read",
       "repro_search",
+      "repro_submit_claim",
       "repro_submit_environment",
       "repro_submit_edit",
       "repro_submit_report"

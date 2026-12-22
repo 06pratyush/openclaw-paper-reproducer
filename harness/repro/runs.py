@@ -5,18 +5,21 @@ from __future__ import annotations
 import os
 import platform
 import re
+import shutil
 import subprocess
 import tempfile
 import time
 from functools import wraps
 from pathlib import Path
 
-from . import container, downloads, envspec, gpu, guard, notebook, profiles, report, verdict
-from .case import MAX_TEXT, Case, as_code, edit_text
+from . import claims, container, downloads, envspec, gpu, guard, imports, notebook, profiles, report, verdict
+from .case import MAX_TEXT, Case, as_code, check_claim, edit_text
 from .ollama import Ollama, OllamaError
 
 MAX_ATTEMPTS = 6
 MAX_REFUSED_EDITS = 3
+MAX_CLAIM_TRIES = 8
+MAX_EMPTY_HANDED = 3
 MAX_RUN_SECONDS = 90 * 60
 INSTALL_FAILED = "the packages could not be installed"
 NETWORK_FAILED = "a download failed"
@@ -24,6 +27,12 @@ NETWORK = re.compile(r"name resolution|Could not resolve|failed to resolve sourc
                      r"Read timed out|Connection reset|Connection broken|Network is unreachable", re.I)
 # The harness installs packages itself and never reads these, so changing one has no effect.
 INSTALL_FILES = re.compile(r"(.*/)?(requirements[^/]*\.txt|environment[^/]*\.ya?ml|Dockerfile|Pipfile|pyproject\.toml|setup\.(py|cfg))")
+
+
+GPU_FULL = re.compile(r"CUDA out of memory|CUDA error: out of memory|OutOfMemoryError|RESOURCE_EXHAUSTED: Out of memory", re.I)
+# For code that nobody prepared: find the repo's own packages without installing them, and never wait for a login or a window.
+PREPARE = "export PYTHONPATH=/work:/work/src WANDB_MODE=disabled MPLBACKEND=Agg; "
+OFFLINE = "export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
 
 
 def _one_at_a_time(step):
@@ -95,18 +104,93 @@ def checkout(case: Case, into: Path) -> Path:
     return into
 
 
+def _new_files(case: Case, work: Path) -> list[str]:
+    """What a run added to its copy of the repo."""
+    listed = _git(work, f"--git-dir={fetch(case)}", f"--work-tree={work}", "ls-files", "--others", "-z", index=work.with_name(work.name + ".index"))
+    return [name for name in listed.split("\0") if name]
+
+
+@_one_at_a_time
+def propose_claim(case: Case, command: str = "", value: str = "", quote: str = "", label: str = "", needs: dict | None = None) -> dict:
+    """An agent's choice of what to check, tested against the repo and the paper."""
+    case.check_open()
+    if case.is_frozen():
+        raise RuntimeError("the claim is already frozen and cannot change")
+    with tempfile.TemporaryDirectory() as folder:
+        found, problems = claims.build(case.claim(), checkout(case, Path(folder) / "repo"), case.paper_text(), needs or {}, command, value, quote, label)
+    if found:
+        unsure = found.pop("doubt")
+        problems = check_claim(found)
+        # Only once, because names can differ for the same thing. After that, a person decides.
+        if not problems and unsure and case.first_time("claim doubt", [found["command"], found["value"], found["metric"]["label"]]):
+            case.log("claim doubted", command=command, value=value, label=label, reason=unsure)
+            return {"status": "rejected", "problems": [f"these do not seem to belong together: {unsure}"],
+                    "do": "Correct the claim and call repro_submit_claim again. If you are sure that it is right, send the same one again."}
+        if not problems and len(as_code(claims.question(found, 0))) > MAX_TEXT:
+            problems = ["a person must be able to read the whole claim, and it is too long. Choose a shorter command or label"]
+    if problems:
+        case.log("claim not usable", command=command, value=value, quote=quote[:300], label=label, reason="; ".join(problems)[:600])
+        if sum(e["event"] == "claim not usable" for e in case.events()) >= MAX_CLAIM_TRIES:
+            return {"status": "stopped", **case.close(
+                {"verdict": "not_attempted", "reason": "no claim was found that could be checked against the repo"}, ask=True)}
+        return {"status": "rejected", "problems": problems}
+    case.propose(found)
+    case.log("claim proposed", **{k: found[k] for k in ("command", "value", "tolerance", "source")}, label=found["metric"]["label"])
+    return {"status": "accepted"}
+
+
+@_one_at_a_time
+def no_claim(case: Case, reason: str) -> dict:
+    case.check_open()
+    if case.is_frozen():
+        raise RuntimeError("the claim is already frozen and cannot change")
+    return {"status": "stopped", **case.close({"verdict": "not_attempted", "reason": f"nothing to check was found: {' '.join(reason.split())[:200]}"}, ask=True)}
+
+
+@_one_at_a_time
+def gave_up(case: Case, agent: str) -> dict:
+    """An agent came back without a submission. After a few times nobody will, and the user must not wait for ever."""
+    state = case.state()
+    case.log("nothing submitted", agent=agent, state=state)
+    if sum(e["event"] == "nothing submitted" and (e["agent"], e["state"]) == (agent, state) for e in case.events()) < MAX_EMPTY_HANDED:
+        return {"status": "open"}
+    if agent == "reporter":
+        return report.write(case, "The agent that explains the result submitted nothing.")
+    if agent == "fixer":
+        judged = {"verdict": "failed", "reason": f"the agents found no fix. {case.failure(state) or 'The last attempt failed'}"}
+    else:
+        judged = {"verdict": "not_attempted", "reason": "the agents " + (
+            "submitted no result to check" if agent == "scout" else "submitted no environment for this code")}
+    return {"status": "stopped", **case.close(judged, ask=agent == "scout")}
+
+
+@_one_at_a_time
+def confirm(case: Case) -> dict:
+    """Freeze the claim that a person has just said yes to."""
+    check_ready(case, "confirm")
+    case.check_gate("confirm")
+    case.freeze(case.proposal())
+    case.log("claim frozen", value=case.claim()["value"], command=case.claim()["command"])
+    return {"status": "frozen"}
+
+
 @_one_at_a_time
 def propose_environment(case: Case, changes: dict) -> dict:
     """Fields left out keep their current value."""
     case.check_open()
+    _need_claim(case)
     spec = {name: value for name, value in {**(case.environment() or {}), **changes}.items() if value}
     problems = envspec.validate(spec)
+    if own := [name for name in spec.get("env", {}) if name not in envspec.ENV] if not problems else []:
+        with tempfile.TemporaryDirectory() as folder:
+            read = imports.variables(checkout(case, Path(folder) / "repo"))
+        problems = [f"the paper's code never reads the environment variable {name}" for name in own if name not in read]
     if problems:
         return {"status": "rejected", "problems": problems}
+    if failed := case.failure(case.state(spec)):
+        return {"status": "rejected", "problems": [f"{failed}. That was with exactly this environment, so change what this error names"]}
     if case.environment() and case.state(spec) == case.state():
         return {"status": "rejected", "problems": ["this is already the environment; change something"]}
-    if failed := case.failure(case.state(spec)):
-        return {"status": "rejected", "problems": [f"{failed}. That was with exactly this environment, so solve that error instead"]}
     case.set_environment(spec)
     case.log("environment", spec=spec)
     return {"status": "accepted"}
@@ -115,6 +199,7 @@ def propose_environment(case: Case, changes: dict) -> dict:
 @_one_at_a_time
 def propose_edit(case: Case, path: str, old: str, new: str) -> dict:
     case.check_open()
+    _need_claim(case)
     claim, last = case.claim(), case.last_attempt()
     if last and last["problem"] == INSTALL_FAILED and last["state"] == case.state():
         return {"status": "rejected", "problems": [f"{INSTALL_FAILED}, so no code of the paper has run yet and an edit cannot help. "
@@ -164,13 +249,19 @@ def related(case: Case, crash: dict) -> list[str]:
 
     A line that reads the same missing key would crash next, and an option's default is the value to use without that key.
     """
+    found = []
     with tempfile.TemporaryDirectory() as folder:
-        file = guard.resolve(checkout(case, Path(folder) / "repo"), crash["path"])
+        repo = checkout(case, Path(folder) / "repo")
+        file = guard.resolve(repo, crash["path"])
         if not file.is_file():  # Something that the run itself wrote.
             return []
         text = file.read_text(encoding="utf-8", errors="replace")
+        for name in re.findall(r"environ\[\s*['\"](\w+)['\"]\s*\]", crash["code"]):
+            sets = [f"{path.relative_to(repo).as_posix()} has: {line.strip()[:120]}" for path in [*sorted(repo.rglob("*.sh")), *claims.readmes(repo)]
+                    for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if re.search(rf"\b{name}=", line)]
+            found.append(f"{name} is an environment variable that nobody has set. Set it with repro_submit_environment, in `env`, to a folder of the "
+                         f"repo. The repo is at /work, so its folder data is /work/data. {'. '.join(sets[:2])}".strip())
     lines = [(n, line.strip()[:160]) for n, line in enumerate(text.splitlines(), 1) if n != crash["line"]]
-    found = []
     if variable := re.match(r"[\w.]*?(\w+)\s*=[^=]", crash["code"]):
         name = variable[1].replace("_", "[_-]")  # --start-epoch on the command line is start_epoch in the code
         found += [f"line {n} gives {variable[1]} the value {got[1]} when nothing else sets it: {line}" for n, line in lines
@@ -204,9 +295,19 @@ def _misses_the_crash(last: dict | None, state: str, path: str, text: str, old: 
     return None
 
 
+def _need_claim(case: Case) -> None:
+    if not case.is_frozen():
+        raise RuntimeError("the user has not confirmed yet which claim to check")
+
+
 def check_ready(case: Case, action: str) -> None:
     """Whether `action` makes sense now, apart from approval. A person is only asked about steps that can run."""
     case.check_open()
+    if action == "confirm":
+        if case.is_frozen() or not case.proposal():
+            raise RuntimeError("there is no claim to confirm")
+        return
+    _need_claim(case)
     last = case.last_attempt()
     if action == "verify":
         if not last or last["status"] != "ok" or last["state"] != case.state():
@@ -229,7 +330,7 @@ def decide(case: Case, gate_hash: str, decision: str) -> dict:
     step stays unapproved and can be asked again. "timeout" means nobody answered, which ends the case.
     """
     case.check_open()
-    gate = next((g for g in map(case.gate, ("attempt", "verify")) if g and g["hash"] == gate_hash), None)
+    gate = next((g for g in map(case.gate, ("confirm", "attempt", "verify")) if g and g["hash"] == gate_hash), None)
     if gate is None:
         raise RuntimeError("this approval is for a state that no longer exists")
     edit = case.patch_hash(case.pending_edit()) if gate["edit"] else None
@@ -247,7 +348,7 @@ def decide(case: Case, gate_hash: str, decision: str) -> dict:
         return {"status": "stopped", **case.close({"verdict": "failed", "reason": f"a person refused {len(refused)} edits to the paper's code"})}
     who = "a person said no" if decision == "deny" else "nobody answered"
     verdict = "failed" if case.last_attempt() else "not_attempted"
-    return {"status": "stopped", **case.close({"verdict": verdict, "reason": f"{who} at: {gate['title']}"})}
+    return {"status": "stopped", **case.close({"verdict": verdict, "reason": f"{who} at: {gate['title']}"}, ask=not case.is_frozen())}
 
 
 def _run(case: Case, label: str, command: str, online: bool, timeout_s: float, execute, client: Ollama) -> container.Result:
@@ -274,15 +375,49 @@ def _run(case: Case, label: str, command: str, online: bool, timeout_s: float, e
             card, unloaded = gpu.wait_for_free(card.uuid, need), []
         case.log("gpu", name=card.name, uuid=card.uuid, free_mib=card.free_mib, unloaded=unloaded)
     with tempfile.TemporaryDirectory(dir=case.folder) as folder:
-        work, name = checkout(case, Path(folder) / "repo"), container.new_name()
-        args = container.run_args(name, tag, work, case.folder / "cache", command, card and card.uuid, online,
-                                  claim["needs"].get("ram_mb", 6000))
-        return execute(args, timeout_s, logs / f"{label}.txt", name=name)
+        work, name, cache = checkout(case, Path(folder) / "repo"), container.new_name(), case.folder / "cache"
+        if unknown := claim.get("open", False):
+            command = PREPARE + ("" if online else OFFLINE) + command
+            downloads.put_back(case, work)
+            if not online:  # Some libraries must write lock files next to their data, so each check gets its own copy.
+                cache = Path(folder) / "cache"
+                shutil.copytree(case.folder / "cache", cache, symlinks=True)
+        args = container.run_args(name, tag, work, cache, command, card and card.uuid, online,
+                                  claim["needs"].get("ram_mb", 6000), own_cache=unknown and not online)
+        result = execute(args, timeout_s, logs / f"{label}.txt", name=name)
+        # A run that was cut off may leave half a file behind.
+        if unknown and online and not result.problem and not NETWORK.search(result.output[-6000:]):
+            if kept := downloads.keep_data(case, work, _new_files(case, work)):
+                case.log("data kept", folders=kept)
+        return result
 
 
 def can_retry(last: dict) -> bool:
     """Whether the same run can go better next time. A download that hit the time limit continues from the cache."""
     return last["problem"] == NETWORK_FAILED or last["problem"].startswith("stopped after")
+
+
+def _out_of_reach(case: Case, result: container.Result, last: dict, state: str) -> str | None:
+    """Why no fix can help an unknown paper on this machine. The command is frozen, so an agent cannot make it smaller."""
+    claim = case.claim()
+    if result.problem == container.DISK_FULL:
+        return f"{result.problem}; {container.MIN_DISK_MB} MB have to stay free"
+    if not claim.get("open"):
+        return None
+    if GPU_FULL.search(result.output[-20000:]):
+        card = gpu.pick(gpu.detect())
+        return f"the paper's command needs more GPU memory than {card.name} has" if card else "the paper's command ran out of GPU memory"
+    if result.code == 137 and not result.problem:
+        return f"the paper's command needs more than {claim['needs'].get('ram_mb')} MB of system memory"
+    if result.problem.startswith("stopped after") and last.get("state") == state and last.get("problem") == result.problem:
+        return f"the paper's command was not finished after {claim['timeout_s'] // 60} minutes, twice"
+    if result.ok:
+        try:
+            verdict.read_metric(result.output, claim["metric"])
+        except ValueError as err:
+            lines = [line.strip()[:150] for line in result.output.splitlines() if claims.RESULT.search(line) and re.search(r"\d", line)]
+            return f"the command ran without an error, but {err}. Its last results: {' / '.join(lines[-2:]) or 'none'}"
+    return None
 
 
 @_one_at_a_time
@@ -295,7 +430,7 @@ def attempt(case: Case, execute=container.execute, client: Ollama | None = None)
         case.add_patch(edit)
         case.set_pending(None)
     claim, state, number, started = case.claim(), case.state(), last["number"] + 1, time.monotonic()
-    command = claim["command"].replace("{seed}", "0")
+    command = claims.run_line(claim).replace("{seed}", "0")
     client = client or Ollama()
     result = _run(case, f"attempt-{number}", command, True, claim.get("timeout_s", 1200), execute, client)
     seconds = round(time.monotonic() - started)
@@ -309,7 +444,10 @@ def attempt(case: Case, execute=container.execute, client: Ollama | None = None)
         case.record_failure(state, f"attempt {number} failed: {report.error_line(result.output)}")
     case.log("attempt", number=number, code=result.code, problem=result.problem, seconds=seconds,
              **({} if result.ok else {"error": report.error_line(result.output)}))
-    if not result.ok and (number >= MAX_ATTEMPTS or total >= MAX_RUN_SECONDS):
+    installs = sum(e["event"] == "attempt" and e["problem"] == INSTALL_FAILED for e in case.events())  # These say nothing about the code.
+    if hopeless := _out_of_reach(case, result, last, state):
+        case.close({"verdict": "failed", "reason": hopeless})
+    elif not result.ok and (max(installs, number - installs) >= MAX_ATTEMPTS or total >= MAX_RUN_SECONDS):
         case.close({"verdict": "failed", "reason": f"no clean run after {number} attempts and {total // 60} minutes"})
     return outcome
 
@@ -321,7 +459,7 @@ def verify(case: Case, execute=container.execute, client: Ollama | None = None) 
     case.check_gate("verify")
     claim, outputs, problem, client = case.claim(), [], "", client or Ollama()
     for number in range(claim["runs"]):
-        command = claim["command"].replace("{seed}", str(number))
+        command = claims.run_line(claim).replace("{seed}", str(number))
         result = _run(case, f"verify-{number + 1}", command, False, claim.get("timeout_s", 1200), execute, client)
         if not result.ok:
             problem = result.problem or f"run {number + 1} exited with code {result.code}"

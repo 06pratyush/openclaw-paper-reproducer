@@ -5,9 +5,12 @@ from __future__ import annotations
 import itertools
 import json
 import re
+from decimal import Decimal
 from pathlib import Path
 
+from . import claims
 from .case import Case, changes
+from .verdict import places
 
 VERDICTS = {"reproduced": "Reproduced", "did_not_match": "Did not match", "failed": "Failed", "not_attempted": "Not attempted"}
 # Told to the agents in words: a small model that only saw "reproduced" wrote that a bug had been reproduced.
@@ -95,6 +98,10 @@ def steps(case: Case) -> list[str]:
         if kind == "environment":
             said.append(f"Environment {'changed' if environment else 'chosen'}: {_change(environment, event['spec'])}")
             environment = event["spec"]
+        elif kind == "claim proposed":
+            said.append(f"Claim found: {event['value']}, in {event['source']}")
+        elif kind == "data kept":
+            said.append(f"Data that the code had saved in its own folder was kept for the next runs: {', '.join(event['folders'][:6])}")
         elif kind == "attempt":
             failed = f"failed. {event['problem'].capitalize()}: {event['error']}" if event["problem"] else f"failed: {event.get('error')}"
             said.append(f"Attempt {event['number']} {failed if 'error' in event else 'ran cleanly'}")
@@ -104,6 +111,8 @@ def steps(case: Case) -> list[str]:
                 continue
             outcome = {"allow": "applied", "gate": "proposed", "refuse": "rejected"}[event["action"]]
             said.append(f"Edit to {event['path']} {outcome}: {event['reason']}")
+        elif kind == "nothing submitted":
+            said.append(f"The {event['agent']} agent stopped without submitting anything")
         elif kind == "decision":
             answer = {"allow": "A person approved", "deny": "A person refused"}.get(event["decision"], "Nobody answered")
             said.append(f"{answer}: {event['title']}")
@@ -112,10 +121,14 @@ def steps(case: Case) -> list[str]:
 
 def facts(result: dict) -> str:
     claim, environment = result["claim"], result["environment"] or {}
-    rows = [("Paper", claim["paper"]), ("Code", f"{claim['repo']} at `{claim['commit'][:12]}`"), ("Command", f"`{claim['command']}`"),
-            ("Claimed", f"{claim['value']}, allowed gap {claim['tolerance']}")]
+    show = places(claim["tolerance"])
+    rows = [("Paper", claim["paper"]), ("Code", f"{claim['repo']} at `{claim['commit'][:12]}`"), ("Command", f"`{claims.run_line(claim)}`"),
+            ("Claimed", f"{claim['value']}, allowed gap {claim['tolerance']}" + (f", {why}" if (why := claim.get("tolerance_from")) else ""))]
+    if claim.get("open"):
+        rows += [("Claim found in", claim["source"]), ("Claim chosen by", "an agent, then confirmed by a person"),
+                 ("Command chosen by", claim["command_from"]), ("Read from the output", f"the last number after `{claim['metric']['label']}`")]
     if "measured" in result:
-        rows += [("Measured", f"{float(result['measured']):.2f}, gap {float(result['gap']):+.2f}"),
+        rows += [("Measured", f"{float(result['measured']):.{show}f}, gap {float(result['gap']):+.{show}f}"),
                  ("Offline runs", ", ".join(result["values"]))]
     rows += [("Attempts before the check", f"{result['attempts']}, {_time(result['attempt_seconds'])}"),
              ("Mode", claim["mode"])]
@@ -123,6 +136,8 @@ def facts(result: dict) -> str:
         installed = {name(p): p for p in result.get("packages", [])}
         pip = [installed.get(name(p), p) for p in environment.get("pip", [])]
         rows.append(("Environment", f"Python {environment['python']}: {' '.join(pip)}"))
+        if environment.get("env"):
+            rows.append(("Environment variables", " ".join(f"{k}={v}" for k, v in environment["env"].items())))
         if environment.get("apt"):
             rows.append(("System packages", " ".join(environment["apt"])))
     if result.get("gpu"):
@@ -150,7 +165,11 @@ def write(case: Case, text: str) -> dict:
         table += "\n\n## Steps\n\n" + "\n".join(f"{n}. {step}" for n, step in enumerate(happened, 1))
     # Without times and hashes, which would make almost any number look known.
     history = json.dumps([{k: v for k, v in event.items() if k not in ("time", "hash")} for event in case.events()])
-    unknown = sorted(set(NUMBER.findall(text)) - set(NUMBER.findall(table + history)))
+    def same(number: str):  # 84.0 is 84.000, but 1.10 is not version 1.1.0.
+        return number if number.count(".") > 1 else Decimal(number)
+
+    known = {same(number) for number in NUMBER.findall(table + history)}
+    unknown = sorted(number for number in set(NUMBER.findall(text)) if same(number) not in known)
     if unknown:
         return {"status": "rejected", "problems": [f"these numbers are not in the case record: {', '.join(unknown)}. Leave them out"]}
     full = f"{table}\n\n## In short\n\n{text.strip()}\n\n*Written by a local model. Everything above this section comes from the harness.*\n"

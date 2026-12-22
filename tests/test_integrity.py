@@ -150,6 +150,16 @@ class Environment(unittest.TestCase):
         self.assertIn("needs Python 3.9 or newer", envspec.validate(old)[0])
         self.assertEqual(envspec.validate({**old, "torch_index": "cu118"}) + envspec.validate({**old, "pip": ["numpy"]}), [])
 
+    def test_old_pytorch_is_turned_down_with_a_list_that_installs(self):
+        old = {**SPEC, "pip": ["torch==1.1.0", "torchvision==0.2.2", "numpy==1.16.2", "scikit-learn==0.20.3", "networkx==2.2"]}
+        self.assertIn("torch==1.1.0, torchvision==0.2.2 does not exist", envspec.validate(old)[0])
+        self.assertIn('"pip": ["torch", "torchvision", "numpy<1.24", "scikit-learn", "networkx<3"]', envspec.validate(old)[0])
+        for bad in ("torch<2", "torch~=1.13", "torch>=1.8,<2.0", "torchvision>=2.7.0", "torchaudio==0.13.0", "torch==2.6.0"):
+            self.assertEqual(len(envspec.validate({**SPEC, "pip": [bad]})), 1, bad)
+        for good in ("torch", "torch>=1.8", "torch==2.8.0", "torch<3", "torchvision==0.23.0", "torchmetrics==0.1", "numpy==1.16.2"):
+            self.assertEqual(envspec.validate({**SPEC, "pip": [good]}), [], good)
+        self.assertEqual(envspec.validate({**old, "torch_index": "cpu"}), [])
+
     def test_rejects_anything_that_is_not_plain_data(self):
         for bad in ({"pip": ["torch; rm -rf /"]}, {"pip": ["git+https://x.y/z"]}, {"pip": ["--index-url=x"]}, {"pip": ["a\nRUN x"]},
                     {"pip": ["$(id)"]}, {"pip": "torch"}, {"apt": ["-o=x"]}, {"apt": ["a b"]}, {"env": {"PYTHONPATH": "/x"}},
@@ -392,6 +402,9 @@ class Flow(Setup, unittest.TestCase):
             for step in (lambda: runs.attempt(case), lambda: runs.propose_environment(case, {"pip": ["x"]})):
                 with self.assertRaisesRegex(RuntimeError, "still running"):
                     step()
+            case.make_current()
+            with mock.patch.dict(os.environ, {"REPRO_HOME": str(self.home)}):
+                self.assertEqual(tools.call("brief", {})["next"], "wait")
             return container.Result(0, "score 92.60\n")
         self.assertEqual(runs.attempt(case, execute)["status"], "ok")
 
@@ -403,6 +416,34 @@ class Flow(Setup, unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "nothing has changed|closed: failed"):
                 runs.attempt(case, self.docker())
         self.assertIn("no clean run after 6 attempts", case.result()["reason"])
+
+    def test_a_variable_of_the_papers_own_code_gets_a_folder_of_the_repo(self):
+        (self.source / "eval.py").write_text("import os\nprint(os.environ['DATAPATH'], os.getenv('LD_X'))\n")
+        (self.source / "set_env.sh").write_text('export DATAPATH="$PWD/data"\n')
+        for args in (("add", "."), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "y")):
+            subprocess.run(["git", *args], cwd=self.source, check=True, capture_output=True)
+        self.commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.source, check=True, capture_output=True, text=True).stdout.strip()
+        case = self.open("auto")
+        hint = runs.related(case, {"path": "eval.py", "line": 2, "code": "print(os.environ['DATAPATH'], 1)"})
+        self.assertIn('set_env.sh has: export DATAPATH="$PWD/data"', hint[0])
+        for bad in ({"DATAPATH": "/etc"}, {"DATAPATH": "/work/../etc"}, {"DATAPATH": "$(id)"}, {"LD_X": "/work"}, {"HTTPS_PROXY": "/work"}, {"OTHER": "/work/data"}, {"PATH": "/work"}):
+            self.assertEqual(runs.propose_environment(case, {"env": bad})["status"], "rejected", bad)
+        self.assertEqual(runs.propose_environment(case, {"env": {"DATAPATH": "/work/data"}})["status"], "accepted")
+        self.assertIn('ENV DATAPATH="/work/data"', envspec.dockerfile(case.environment()))
+
+    def test_failed_installs_have_their_own_limit(self):
+        case = self.open("auto")
+        failed = container.Result(1, "ERROR: No matching distribution", runs.INSTALL_FAILED)
+        for number in range(runs.MAX_ATTEMPTS - 1):
+            runs.propose_environment(case, {"pip": [f"numpy=={number}"]})
+            with mock.patch.object(container, "build", lambda *_: ("tag", failed)):
+                runs.attempt(case, self.docker())
+            self.assertIn("No matching distribution", runs.propose_environment(case, {"pip": [f"numpy=={number}"]})["problems"][0])
+        for number in range(runs.MAX_ATTEMPTS):
+            self.assertIsNone(case.result())
+            runs.propose_environment(case, {"pip": [f"scipy=={number}"]})
+            runs.attempt(case, self.docker(code=1))
+        self.assertIn("no clean run after 11 attempts", case.result()["reason"])
 
     def test_experiment_gets_the_measured_gpu(self):
         card = gpu.Gpu(1, "GPU-b", "card", 8188, 7900, "600", 8.9)
@@ -516,7 +557,7 @@ class Tools(ToolSetup, unittest.TestCase):
         self.current()
         for name, params in (("read", {"path": "../../etc/passwd"}), ("read", {"wrong": 1}), ("verify", {}), ("search", {"text": " "})):
             self.assertEqual(tools.call(name, params)["status"], "error", name)
-        self.assertEqual(tools.call("start", {"demo": "../x", "mode": "auto"})["status"], "rejected")
+        self.assertEqual(tools.call("start", {"paper": "../x", "mode": "auto"})["status"], "rejected")
 
     def test_reading_is_bounded(self):
         self.current()
@@ -640,7 +681,7 @@ class Steering(ToolSetup, unittest.TestCase):
 
     def test_starting_another_paper_does_not_drop_a_case_quietly(self):
         case = self.current()
-        self.assertEqual(tools.call("start", {"demo": "slicegpt-6b7", "mode": "auto"})["next"], "report")
+        self.assertEqual(tools.call("start", {"paper": "slicegpt-6b7", "mode": "auto"})["next"], "report")
         self.assertIn("abandoned", case.result()["reason"])
         self.assertEqual(Case.current().result()["verdict"], "not_attempted")
 

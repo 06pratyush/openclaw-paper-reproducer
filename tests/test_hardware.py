@@ -74,6 +74,24 @@ class Detect(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
+    def test_the_model_is_unloaded_when_its_old_conversations_fill_the_memory(self):
+        for free, held, unloads in ((6000, 3000, False), (1800, 900, False), (1800, 3000, True), (None, 3000, False)):
+            client = mock.Mock()
+            client.unload_all.return_value = ["qwen3.5:4b"]
+            with mock.patch.object(profiles, "ram_free_mb", lambda free=free: free), mock.patch.object(profiles, "held_mb", lambda name, held=held: held):
+                self.assertEqual(profiles.spare_ram(client), unloads)
+            self.assertEqual(client.unload_all.called, unloads)
+
+    def test_memory_is_read_from_the_system(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for number, name, kb in ((1, "llama-server", 3072000), (2, "llama-server", 1024000), (3, "node", 999999)):
+                (Path(folder) / str(number)).mkdir()
+                (Path(folder) / str(number) / "comm").write_text(name + "\n")
+                (Path(folder) / str(number) / "status").write_text(f"VmRSS:\t9 kB\nRssAnon:\t  {kb} kB\n")
+            (Path(folder) / "meminfo").write_text("MemFree: 5 kB\nMemAvailable:    2048000 kB\n")
+            self.assertEqual((profiles.held_mb("llama-server", folder), profiles.ram_free_mb(f"{folder}/meminfo")), (4000, 2000))
+        self.assertIsNone(profiles.ram_free_mb("/no/such/file"))
+
     def test_every_common_card_from_6_gb_up_has_a_model(self):
         for total in (6141, 8188, 10240, 12282, 16376, 24564, 32607, 49140):
             self.assertTrue(profiles.candidates(total), total)

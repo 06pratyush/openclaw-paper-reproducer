@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+import warnings
 from pathlib import Path, PurePosixPath
 
 
@@ -35,11 +36,26 @@ def _own_files(files: dict[str, Path], importer: str, level: int, module: str) -
     return []
 
 
-def outside(repo: Path, command: str) -> list[str]:
-    """The pip names of the packages that the command cannot start without."""
+def scripts(repo: Path, command: str) -> list[Path]:
+    """The repo's shell scripts that a command names."""
+    found = [repo / name for name in re.findall(r"[\w./-]+\.sh\b", command) if not name.startswith("/") and ".." not in name]
+    return [file for file in found if file.is_file()]
+
+
+def _started(files: dict[str, Path], command: str) -> list[str]:
+    """The Python files that a command names, either as files or as modules after -m."""
+    names = [name.removeprefix("./") for name in re.findall(r"[\w./-]+\.py\b", command)]
+    for module in re.findall(r"python[\d.]*\s(?:[^;&|]*?\s)?-m\s+([\w.]+)", command):
+        path = module.replace(".", "/")
+        names += [f"{path}.py", f"{path}/__main__.py"]
+    return [min((f for f in files if f == name or f.endswith(f"/{name}")), key=len, default="") for name in names]
+
+
+def reach(repo: Path, command: str) -> tuple[list[str], set[str]]:
+    """The repo's Python files that a command runs or loads, and the outside modules they need."""
     files = {p.relative_to(repo).as_posix(): p for p in repo.rglob("*.py")}
-    todo = [min((f for f in files if f == name or f.endswith(f"/{name}")), key=len, default="")
-            for name in re.findall(r"[\w./-]+\.py\b", command)]
+    command = "\n".join([command, *(file.read_text(encoding="utf-8", errors="replace") for file in scripts(repo, command))])
+    todo = _started(files, command)
     seen, found = {""}, set()
     while todo:
         file = todo.pop()
@@ -47,7 +63,8 @@ def outside(repo: Path, command: str) -> list[str]:
             continue
         seen.add(file)
         try:
-            tree = ast.parse(files[file].read_text(encoding="utf-8", errors="replace"))
+            with warnings.catch_warnings(action="ignore"):
+                tree = ast.parse(files[file].read_text(encoding="utf-8", errors="replace"))
         except (SyntaxError, ValueError):
             continue  # Python 2 code, for example.
         for node in _always_run(tree):
@@ -63,4 +80,16 @@ def outside(repo: Path, command: str) -> list[str]:
                 todo += own
                 if not own and not level and module.split(".")[0] not in sys.stdlib_module_names:
                     found.add(module.split(".")[0])
+    return sorted(seen - {""}), found
+
+
+def variables(repo: Path) -> set[str]:
+    """The environment variables that the repo's code reads."""
+    code = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in repo.rglob("*") if p.suffix in (".py", ".sh", ".ipynb") and p.is_file())
+    return {a or b for a, b in re.findall(r"environ(?:\.get\(|\[)\s*\\?['\"](\w+)|getenv\(\s*\\?['\"](\w+)", code)}
+
+
+def outside(repo: Path, command: str) -> list[str]:
+    """The pip names of the packages that the command cannot start without."""
+    found = reach(repo, command)[1]
     return sorted(PIP_NAMES.get(module, module.replace("_", "-")) for module in found)

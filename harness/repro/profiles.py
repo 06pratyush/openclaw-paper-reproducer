@@ -6,7 +6,9 @@ the GPU, so a card with less room than expected still ends up with a model that 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import gpu as gpus
 from .ollama import Ollama, OllamaError, fully_on_gpu
@@ -16,6 +18,7 @@ from .ollama import Ollama, OllamaError, fully_on_gpu
 MIN_CTX = 16384
 # Kept free for the desktop and the CUDA runtime.
 RESERVE_MIB = 600
+LOW_RAM_MB = 2500
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,42 @@ def busy(card: gpus.Gpu | None, client: Ollama) -> str:
     if others < 1500:  # A desktop with a browser open uses up to about this much.
         return ""
     return f"other programs hold about {others} MiB of GPU memory; close them, or runs can be slow or crash"
+
+
+def ram_free_mb(info: str = "/proc/meminfo") -> int | None:
+    """System memory that programs can still get."""
+    try:
+        found = re.search(r"MemAvailable:\s+(\d+) kB", Path(info).read_text(encoding="utf-8"))
+    except OSError:
+        return None
+    return int(found[1]) // 1024 if found else None
+
+
+def held_mb(program: str, processes: str = "/proc") -> int:
+    """System memory that all running copies of a program hold."""
+    total = 0
+    for folder in Path(processes).glob("[0-9]*"):
+        try:
+            if (folder / "comm").read_text(encoding="utf-8").strip() == program:
+                total += sum(int(kb) for kb in re.findall(r"RssAnon:\s+(\d+) kB", (folder / "status").read_text(encoding="utf-8")))
+        except OSError:
+            continue  # It has just ended.
+    return total // 1024
+
+
+def spare_ram(client: Ollama) -> bool:
+    """Unload the agents' model when its old conversations fill the system memory.
+
+    Ollama's model server keeps up to 8 GB of them to answer faster, but WSL often has no more than that in all, and then
+    Linux stops programs at random. This runs during a tool call, when no answer is being written. The next one loads the model again.
+    """
+    free = ram_free_mb()
+    if free is None or free > LOW_RAM_MB or held_mb("llama-server") < LOW_RAM_MB:
+        return False
+    try:
+        return bool(client.unload_all())
+    except OllamaError:
+        return False
 
 
 def make_room(card: gpus.Gpu, need_mib: int, client: Ollama, wait=gpus.wait_for_free) -> tuple[gpus.Gpu, list[str]]:

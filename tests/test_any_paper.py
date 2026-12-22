@@ -1,0 +1,421 @@
+"""Papers that nobody has prepared: finding a claim, asking about it, and running the code."""
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from repro import case as cases
+from repro import claims, container, downloads, imports, runs, tools, verdict
+from repro.case import Case, check_claim
+from tests.test_integrity import SPEC, Setup, ToolSetup
+
+README = """# Toy Networks
+
+Code for [Toy Networks](https://arxiv.org/abs/1234.56789). It builds on [Older Work](https://arxiv.org/abs/1111.11111).
+
+## Training
+
+```
+python train.py --dataset cora \\
+    --epochs 5
+```
+
+## Results
+
+| Model | Cora | Pubmed |
+|-------|------|--------|
+| Toy   | **81.5** | 79.0 |
+"""
+TRAIN = '''"""Prints dev auc: nothing."""
+from utils import show
+
+
+def main():
+    print("Test set results:", "loss= {:.4f}".format(0.5), "accuracy= {:.4f}".format(0.815))
+    print("val_acc: %.2f" % 80.1)
+    print(show("test", {"roc": 0.9}))
+
+
+if __name__ == "__main__":
+    main()
+'''
+UTILS = '''from sklearn.metrics import roc_auc_score
+
+
+def show(split, metrics):
+    return " ".join("{}_{}: {:.4f}".format(split, name, value) for name, value in metrics.items())
+'''
+COMMAND = "python train.py --dataset cora --epochs 5"
+ROW = "| Toy | **81.5** | 79.0 |"
+LABEL = "Test set results: ... accuracy="
+KNOWN = {"id": "toy", "open": True, "repo": "https://github.com/a/toy", "commit": "0" * 40, "paper": "arXiv:1234.56789", "title": "Toy Networks", "wanted": ""}
+PAPERS = {"1234.56789": "Toy Networks", "1111.11111": "Older Work"}
+
+
+def write(folder):
+    for name, text in (("README.md", README), ("train.py", TRAIN), ("utils.py", UTILS)):
+        (folder / name).write_text(text, encoding="utf-8")
+
+
+def about(number, ask=None):
+    return {"paper": f"arXiv:{number}", "title": PAPERS[number], "summary": "", "comment": "", "text": "We reach 81.5% test accuracy on Cora."}
+
+
+class Lists(unittest.TestCase):
+    """What the scout chooses from, and what the harness lets it choose."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name)
+        write(self.repo)
+
+    def build(self, command=COMMAND, value="81.5", quote=ROW, label=LABEL, **known):
+        return claims.build({**KNOWN, **known}, self.repo, "", {}, command, value, quote, label)
+
+    def problem(self, **changes):
+        claim, problems = self.build(**changes)
+        self.assertIsNone(claim)
+        return problems[0]
+
+    def test_lists_commands_results_and_labels(self):
+        self.assertEqual(claims.commands(self.repo), [f"{COMMAND}   (README.md line 8, under 'Training')"])
+        self.assertIn("README.md line 16: | Toy   | **81.5** | 79.0 |", claims.results(self.repo))
+        self.assertEqual([line.split("   (")[0] for line in claims.labels(self.repo, COMMAND)], ["Test set results: ... accuracy=", "test_roc:", "val_acc:"])
+
+    def test_without_a_command_in_the_readme_it_lists_the_files_that_print_a_result(self):
+        (self.repo / "README.md").write_text("# Toy Networks\n")
+        self.assertEqual([line.split("   (")[0] for line in claims.commands(self.repo)], ["python train.py"])
+        (self.repo / "README.md").write_text("Run `python train --epochs 5`\n")  # A common slip.
+        self.assertIn("python train.py --epochs 5   (README.md line 1)", claims.commands(self.repo))
+
+    def test_the_title_tells_the_papers_own_link_from_the_others(self):
+        with mock.patch.object(claims, "paper", about):
+            self.assertEqual(claims.paper_of(self.repo)["title"], "Toy Networks")
+            (self.repo / "README.md").write_text(README.replace("Toy Networks", "Something Else"))
+            self.assertIsNone(claims.paper_of(self.repo))
+
+    def test_a_good_choice_becomes_a_valid_claim(self):
+        claim, problems = self.build()
+        self.assertIsNone(claim.pop("doubt"))
+        self.assertEqual((problems, check_claim(claim)), ([], []))
+        self.assertEqual((claim["value"], claim["tolerance"], claim["command_from"]), ("81.5", "0.82", "the README"))
+        self.assertIn("under 'Results', column 'Cora'", claim["source"])
+        self.assertEqual(verdict.read_metric("Test set results: loss= 0.5000 accuracy= 0.8150\n", claim["metric"]), 81.5)
+        for output in ("accuracy= 0.8150", "Test set results: loss= 0.5"):
+            with self.assertRaises(ValueError):
+                verdict.read_metric(output, claim["metric"])
+
+    def test_the_authors_own_spread_sets_the_allowed_gap(self):
+        for line, value, gap in (("Toy | 81.5 \u00b1 0.7% |", "81.5", "1.4"), ("Toy | 81.5% +- 0.7 |", "81.5", "1.4"), ("Toy | $81.5 \\pm 0.7$ |", "81.5", "1.4"),
+                                 ("Toy | 81.5 \u00b1 0.1 |", "81.5", "0.82"),  # never narrower than without a spread
+                                 ("Toy | 70.1 \u00b1 0.7 | 81.5 |", "81.5", "0.82"), ("Toy | 81.5 \u00b1 30 |", "81.5", "0.82")):
+            claim = claims.build(KNOWN, self.repo, f"Results:\n{line}\n", {}, COMMAND, value, line, LABEL)[0]
+            self.assertEqual(claim["tolerance"], gap, line)
+            self.assertEqual("twice the authors' own \u00b10.7" in claims.question(claim, 450), gap == "1.4", line)
+
+    def test_the_list_prefix_does_not_get_in_the_way(self):
+        self.assertIsNotNone(self.build(quote=f"README.md line 16: {ROW}")[0])
+
+    def test_the_number_must_stand_in_that_line(self):
+        self.assertIn("no line", self.problem(value="99.9"))
+        self.assertIn("no line", self.problem(value="1.5"))  # part of 81.5
+        self.assertIn("no line", self.problem(quote="| Other | 81.5 |"))
+        self.assertIn("Choose one of these: 84.2 or 85.3", self.problem(value="84.2-85.3"))
+        self.assertEqual(self.build(value="99.9", wanted="I want 99.9")[0]["source"], "your message: I want 99.9")
+
+    def test_the_label_must_be_something_that_the_code_prints(self):
+        self.assertIsNotNone(self.build(label="test_roc:")[0])
+        self.assertIn("does not print", self.problem(label="Test ROC-AUC:"))  # only in the name roc_auc_score
+        self.assertIn("does not print", self.problem(label="cora-test:"))
+        self.assertIn("does not print", self.problem(label="dev auc:"))  # only in a docstring
+        self.assertIn("prints 'loss', not the number", self.problem(label="Test set results:"))
+        self.assertIn("validation", self.problem(label="val_acc:"))
+
+    def test_the_command_must_run_this_code_and_nothing_else(self):
+        for command in ("python other.py", "pip install x && python train.py", "python train.py --dataset <name>", "python train.py --dataset [cora/pubmed]",
+                        "python train.py " + "--x 1 " * 60, "python train.py --target 81.5"):
+            self.assertIsNone(self.build(command=command)[0], command)
+
+    def test_a_person_is_told_when_the_command_is_not_in_the_readme(self):
+        self.assertIn("Run (not in the README): python train.py --seed 1\n", claims.question(self.build(command="python train.py --seed 1")[0], 400))
+        self.assertIn(f"Run: {COMMAND}\n", claims.question(self.build()[0], 400))
+
+    def test_paper_rows_come_with_their_caption_and_column(self):
+        text = ("Table 1: Accuracy on Cora.\nMethod | Cora |\nOther | 70.0 |\nToy (ours) | 81.5 |\nSome text.\n"
+                "Method | PPI |\nToy (ours) | 0.97 |\nTable 2: F1 on PPI.\nWe get a test accuracy of 81.5%.\n")
+        self.assertEqual(claims.paper_results(text), [
+            "Section 'Table 1: Accuracy on Cora.':", "PAPER.txt line 2: Method | Cora |", "PAPER.txt line 4: Toy (ours) | 81.5 |",
+            "Section 'Table 2: F1 on PPI.':", "PAPER.txt line 6: Method | PPI |", "PAPER.txt line 7: Toy (ours) | 0.97 |",
+            "PAPER.txt line 9: We get a test accuracy of 81.5%."])
+        self.assertIn("column 'PPI'", claims.build(KNOWN, self.repo, text, {}, COMMAND, "0.97", "Toy (ours) | 0.97 |", LABEL)[0]["source"])
+
+    def test_merged_cells_keep_the_columns_in_line(self):
+        page = ("<table><tr><td rowspan=2>Method</td><td colspan=2>Cora</td><td colspan='2'>Pubmed</td></tr>"
+                "<tr><td>AUC</td><td>AP</td><td>AUC</td><td>AP</td></tr><tr><td><p>GAE</p></td><td>91.0</td><td>92.0</td><td>96.4</td><td>96.5</td></tr></table>")
+        text = claims.plain(page)
+        self.assertEqual(text.splitlines(), ["Method | Cora | Cora | Pubmed | Pubmed |", "Method | AUC | AP | AUC | AP |", "GAE | 91.0 | 92.0 | 96.4 | 96.5 |"])
+        places, n = claims._find(self.repo, text, "96.4", "GAE | 91.0 | 92.0 | 96.4")
+        self.assertIn("column 'Pubmed / AUC'", claims._shown(places, n, "96.4"))
+        doubt = claims.doubt(places, n, "96.4", "python train.py", "Test AP score:")
+        self.assertEqual(doubt, "the authors' number is AUC, but 'Test AP score:' is average precision")
+        self.assertIsNone(claims.doubt(places, n, "96.4", "python train.py --dataset pubmed", "Test ROC score:"))
+        self.assertIn("about cora", claims.doubt(places, n, "96.4", "python train.py --dataset Cora", "Test ROC score:") or "")
+
+    def test_a_number_from_another_experiment_is_doubted(self):
+        table = ("## CIFAR-10 Results\n| network | dropout | acc |\n|---|---|---|\n| wrn 28x10 | 0.3 | 96.2 |\n| wrn 28x20 | 0.3 | 96.5 |\n"
+                 "## CIFAR-100 Results\n| network | dropout | Top1 acc | Top5 acc |\n|---|---|---|---|\n| wrn 28x10 | 0.3 | 81.4 | 95.6 |\n")
+        (self.repo / "README.md").write_text(table)
+        command = "python train.py --depth 28 --widen 10 --dataset cifar10"
+
+        def doubt(value, command=command, label="Acc@1:"):
+            quote = next(line for line in table.splitlines() if value in line)
+            return claims.doubt(*claims._find(self.repo, "", value, quote), value, command, label)
+        self.assertIsNone(doubt("96.2"))
+        self.assertIn("does not have 20", doubt("96.5"))
+        self.assertIn("section 'CIFAR-100 Results'", doubt("81.4"))
+        self.assertIsNone(doubt("81.4", command.replace("cifar10", "cifar100")))
+        self.assertIn("top-5", doubt("95.6", command.replace("cifar10", "cifar100")))
+
+    def test_a_wrong_label_brings_up_the_one_that_fits(self):
+        self.assertIn("The label is probably 'test_roc:'", self.problem(label="Test ROC-AUC:"))
+
+    def test_a_command_starts_in_the_folder_where_its_files_are(self):
+        inner = self.repo / "toy"
+        (inner / "data").mkdir(parents=True)
+        (inner / "data" / "ind.cora.x").write_text("x")
+        (inner / "run.py").write_text('import sys\nopen("data/ind.{}.x".format(sys.argv[1]))\nprint("test acc:", 1)\n')
+        for command, place in (("python toy/run.py cora", ("toy", "python run.py cora")), ("python run.py cora", ("toy", "python run.py cora")),
+                               ("cd toy && python run.py cora", ("toy", "python run.py cora")), ("cd repo; python train.py", ("", "python train.py")),
+                               ("python toy/run.py --config utils.py", ("", "python toy/run.py --config utils.py")),  # This file is in the main folder.
+                               ("python train.py", ("", "python train.py")), ("python -m toy.run", ("", "python -m toy.run"))):
+            self.assertEqual(claims.placed(self.repo, command), place, command)
+        (inner / "a.ipynb").write_text('{"cells": [{"cell_type": "code", "source": ["print(\'test acc:\', 1)"]}]}')
+        claim, _ = self.build(command="jupyter execute toy/a.ipynb", label="test acc:")
+        self.assertEqual(claim["run"], "cd toy && python ../repro_notebook.py")
+        claim, _ = self.build(command="python toy/run.py cora", label="test acc:")
+        self.assertEqual((claim["command"], claim["run"]), ("python toy/run.py cora", "cd toy && python run.py cora"))
+        self.assertIn("not in the README): cd toy && python run.py cora", claims.question(claim, 500))
+
+    def test_links(self):
+        self.assertEqual(claims.link("please check https://github.com/a/toy/tree/main today"), "https://github.com/a/toy")
+        for text in ("the bert paper", "https://example.com/a/b"):
+            with self.assertRaisesRegex(ValueError, "Do not guess"):
+                claims.draft(text, find_head=lambda repo: "0" * 40)
+
+    def test_a_paper_on_arxiv_leads_to_its_own_code(self):
+        page = ('<p>We use <a href="https://github.com/x/baseline">a tool</a>.</p><p>Our code is <a href="https://github.com/a/toy">online</a>.</p>'
+                '<a href="https://github.com/arXiv/html_feedback">Report</a>' + "<p>word</p>" * 2000)
+        feed = "<entry><title>Toy\n Networks</title><summary>s</summary></entry>"
+        known, text = claims.draft("https://arxiv.org/abs/1234.56789v2", ask=lambda url: feed if "api" in url else page, find_head=lambda repo: "0" * 40)
+        self.assertEqual((known["repo"], known["title"], known["id"]), ("https://github.com/a/toy", "Toy Networks", "toy"))
+        with self.assertRaisesRegex(ValueError, "names no GitHub repo"):
+            claims.draft("arxiv.org/abs/1234.56789", ask=lambda url: feed, find_head=lambda repo: "0" * 40)
+
+    def test_modules_and_shell_scripts_are_followed(self):
+        (self.repo / "run.sh").write_text("python train.py\n")
+        (self.repo / "pkg").mkdir()
+        (self.repo / "pkg" / "__init__.py").write_text("")
+        (self.repo / "pkg" / "model.py").write_text("import numpy\n")
+        self.assertIn("utils.py", imports.reach(self.repo, "bash run.sh")[0])
+        self.assertEqual(imports.reach(self.repo, "python -m pkg.model")[1], {"numpy"})
+
+
+class Paper(ToolSetup, unittest.TestCase):
+    """From a link to a verdict, through the tools that the agents use."""
+
+    def setUp(self):
+        super().setUp()
+        write(self.source)
+
+        def git(*args):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=self.source, check=True, capture_output=True, text=True).stdout.strip()
+        git("add", ".")
+        git("commit", "-q", "-m", "y")
+        self.commit, mirror = git("rev-parse", "HEAD"), runs._mirror
+        for patch in (mock.patch.object(claims, "head", lambda repo: self.commit), mock.patch.object(claims, "paper", about),
+                      mock.patch.object(runs, "_mirror", lambda source, *rest: mirror(str(self.source) if "github" in source else source, *rest))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        draft = claims.draft
+        patch = mock.patch.object(claims, "draft", lambda source, wanted="": draft(source, wanted, find_head=lambda repo: self.commit))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def start(self, mode="auto", **more):
+        return tools.call("start", {"paper": "https://github.com/a/toy", "mode": mode, **more})
+
+    def submit(self, **changes):
+        return tools.call("submit_claim", {"command": COMMAND, "value": "81.5", "quote": ROW, "label": LABEL, **changes})
+
+    def docker(self, output="Test set results: loss= 0.5 accuracy= 0.8190\n", code=0, problem="", writes=()):
+        def execute(args, timeout_s, log, name=None):
+            work = Path(next(a for a in args if a.endswith(",dst=/work")).split("src=")[1].removesuffix(",dst=/work"))
+            self.calls.append((args, sorted(p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file() and ".git/" not in p.as_posix())))
+            for file in writes:
+                (work / file).parent.mkdir(parents=True, exist_ok=True)
+                (work / file).write_text("x")
+            return container.Result(code, output, problem)
+        return execute
+
+    def frozen(self, mode="auto"):
+        self.start(mode)
+        self.submit()
+        case = Case.current()
+        self.approve(case, "confirm")
+        self.assertEqual(tools.call("confirm", {})["status"], "frozen")
+        runs.propose_environment(case, SPEC)
+        return case
+
+    def test_from_a_link_to_a_verdict(self):
+        got = self.start()
+        self.assertEqual((got["next"], got["paper"]), ("scout", "Toy Networks"))
+        status = tools.call("status", {})
+        self.assertIn(COMMAND, status["commands"][0])
+        self.assertEqual(list(status)[-1], "then")
+        self.assertEqual(self.submit()["status"], "accepted")
+        self.assertEqual(self.next(), "confirm")
+        case = Case.current()
+        self.approve(case, "confirm")
+        self.assertEqual(tools.call("confirm", {})["next"], "reader")
+        runs.propose_environment(case, SPEC)
+        runs.attempt(case, self.docker())
+        self.assertEqual(runs.verify(case, self.docker())["verdict"], "reproduced")
+        self.assertEqual(tools.call("submit_report", {"text": "It gave 82.4."})["status"], "rejected")
+        self.assertEqual(tools.call("submit_report", {"text": "It gave 81.9 instead of 81.50."})["status"], "saved")
+        report = (case.notes / "report.md").read_text(encoding="utf-8")
+        for line in ("an agent, then confirmed by a person", "column 'Cora'", "81.900, gap +0.400", "Claim found: 81.5"):
+            self.assertIn(line, report)
+
+    def test_after_a_refused_edit_the_user_hears_about_step_mode(self):
+        case = self.frozen()
+        runs.attempt(case, self.docker(code=1, output="TypeError: x\n"))
+        self.assertEqual(tools.call("submit_edit", {"path": "train.py", "old": "    main()", "new": "    main(1)"})["status"], "refused")
+        tools.call("submit_report", {"text": "An edit was refused."})
+        self.assertIn("Reproduce https://github.com/a/toy in step mode.", tools.call("brief", {})["do"])
+
+    def test_a_person_confirms_the_claim_even_in_auto_mode(self):
+        self.start("auto")
+        self.submit()
+        case = Case.current()
+        shown = tools.call("gate", {"action": "confirm"})
+        for text in (COMMAND, "81.5, give or take 0.82", "github.com/a/toy"):
+            self.assertIn(text, shown["shown"])
+        self.assertLessEqual(len(shown["shown"]), cases.MAX_TEXT)
+        self.assertEqual(tools.call("confirm", {})["status"], "error")
+        for step in (runs.attempt, runs.verify):
+            with self.assertRaises(RuntimeError):
+                step(case, self.docker())
+        self.assertEqual(self.calls, [])
+
+    def test_the_yes_only_covers_the_claim_that_was_shown(self):
+        self.start()
+        self.submit()
+        case = Case.current()
+        self.approve(case, "confirm")
+        self.assertEqual(self.submit(label="test_roc:")["status"], "accepted")
+        self.assertEqual(tools.call("confirm", {})["status"], "error")
+        self.assertFalse(case.is_frozen())
+
+    def test_a_doubtful_claim_is_sent_back_once(self):
+        self.start()
+        got = self.submit(value="79.0")  # Pubmed, but the command says cora
+        self.assertEqual(got["status"], "rejected")
+        self.assertIn("column 'Pubmed'", got["problems"][0])
+        self.assertIsNone(Case.current().proposal())
+        self.assertEqual(self.submit(value="79.0")["status"], "accepted")
+
+    def test_a_confirmed_claim_cannot_change(self):
+        case = self.frozen()
+        self.assertEqual(self.submit(value="79.0")["status"], "error")
+        self.assertEqual(case.claim()["value"], "81.5")
+
+    def test_after_a_no_the_user_is_asked_what_to_check(self):
+        self.start()
+        self.submit()
+        case = Case.current()
+        runs.decide(case, case.gate("confirm")["hash"], "deny")
+        got = tools.call("brief", {})
+        self.assertEqual((got["next"], case.result()["verdict"]), ("done", "not_attempted"))
+        self.assertIn("`wanted`", got["do"])
+        again = self.start(wanted="79.0 on Pubmed")
+        self.assertNotEqual(again["case"], got["case"])
+        self.assertIn("79.0 on Pubmed", tools.call("status", {})["wanted"])
+        self.assertEqual(self.start(wanted="79.0 on Pubmed")["case"], again["case"])  # Asked twice.
+        self.assertEqual(self.start()["case"], again["case"])
+
+    def test_an_agent_that_finds_nothing_ends_the_case(self):
+        self.start()
+        for _ in range(runs.MAX_CLAIM_TRIES):
+            got = self.submit(value="12.3")
+        self.assertEqual(got["status"], "stopped")
+        self.start()
+        self.assertEqual(self.submit(command="", value="", not_found="only plots")["status"], "stopped")
+        self.assertIn("only plots", Case.current().result()["reason"])
+
+    def test_agents_that_submit_nothing_end_the_case(self):
+        self.start()
+        for agent, more in (("fixer", 0), ("scout", 1), ("scout", 2), ("scout", 3)):
+            tools.call("ended", {"agent": agent})
+            self.assertEqual(sum(e["event"] == "nothing submitted" for e in Case.current().events()), more)
+        self.assertEqual(self.next(), "done")
+        self.assertIn("Which result of the paper", tools.call("brief", {})["do"])
+        case = self.frozen()
+        runs.attempt(case, self.docker(code=1, output="FileNotFoundError: data/x\n"))
+        tools.call("ended", {"agent": "fixer"})
+        tools.call("ended", {"agent": "fixer"})
+        runs.propose_environment(case, {"pip": ["numpy"]})  # A fix, so the count starts again.
+        runs.attempt(case, self.docker(code=1, output="FileNotFoundError: data/x\n"))
+        for _ in range(3):
+            self.assertIsNone(case.result())
+            tools.call("ended", {"agent": "fixer"})
+        self.assertEqual(case.result()["reason"], "the agents found no fix. attempt 2 failed: FileNotFoundError: data/x")
+        for _ in range(3):
+            self.assertEqual(self.next(), "report")
+            tools.call("ended", {"agent": "reporter"})
+        self.assertEqual(self.next(), "done")
+
+    def test_a_bad_link_leaves_the_running_case_alone(self):
+        self.start()
+        got = tools.call("start", {"paper": "the bert paper", "mode": "auto"})
+        self.assertEqual(got["status"], "rejected")
+        self.assertIsNone(Case.current().result())
+
+    def test_runs_that_no_fix_can_help_end_the_case(self):
+        for run, reason in ((dict(code=1, output="torch.cuda.OutOfMemoryError: CUDA out of memory. Tried"), "GPU memory"), (dict(code=137, output=""), "system memory"),
+                            (dict(output="done, score 5\n"), "score 5")):
+            case = self.frozen()
+            runs.attempt(case, self.docker(**run))
+            self.assertIn(reason, case.result()["reason"])
+        case = self.frozen()
+        slow = dict(code=1, output="", problem="stopped after 1800 seconds")
+        runs.attempt(case, self.docker(**slow))
+        self.assertIsNone(case.result())
+        runs.attempt(case, self.docker(**slow))
+        self.assertIn("twice", case.result()["reason"])
+
+    def test_data_that_the_code_fetched_is_there_for_the_offline_check(self):
+        case = self.frozen()
+        runs.attempt(case, self.docker(writes=["data/cora/x.bin", "MNIST/raw.gz", "best.pkl", "log/out.txt"]))
+        runs.verify(case, self.docker())
+        for _, files in self.calls[1:]:
+            self.assertLessEqual({"data/cora/x.bin", "MNIST/raw.gz"}, set(files))
+            self.assertFalse({"best.pkl", "log/out.txt"} & set(files))  # A result of one run must not help the next.
+        self.assertEqual(self.calls[1][0][self.calls[1][0].index("--network") + 1], "none")
+
+
+class Kept(Setup, unittest.TestCase):
+    def test_a_link_in_the_data_is_not_followed(self):
+        case, work = self.open("auto"), Path(tempfile.mkdtemp(dir=self.home))
+        (work / "data").mkdir()
+        try:
+            (work / "data" / "x").symlink_to(self.source / "eval.py")
+        except OSError:
+            self.skipTest("this Windows user cannot make links")
+        self.assertEqual(downloads.keep_data(case, work, ["data/x"]), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

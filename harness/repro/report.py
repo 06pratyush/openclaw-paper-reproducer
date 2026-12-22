@@ -62,10 +62,12 @@ def error_chain(output: str) -> list[str]:
 
 
 def frames(output: str) -> list[dict]:
-    """The lines a crash passed through. `path` is only set for files of the paper's repo, which is mounted at /work."""
+    """The lines a crash passed through, with `path` for files of the paper's repo, which is mounted at /work, or `package`."""
     found = []
     for file, line, code in re.findall(r'^ *File "([^"\n]+)", line (\d+).*\n? *(.*)', output, re.M):
-        found.append({"path": file.removeprefix("/work/") if file.startswith("/work/") else None, "line": int(line), "code": code[:200]})
+        package = re.search(r"/site-packages/(\w+)", file)
+        found.append({"path": file.removeprefix("/work/") if file.startswith("/work/") else None, "package": package and package[1],
+                      "line": int(line), "code": code[:200]})
     return found[-30:]
 
 

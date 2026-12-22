@@ -632,11 +632,13 @@ class Crash(ToolSetup, unittest.TestCase):
               "KeyError: 'x'\n")
 
     def test_the_fixer_is_told_the_line_unless_a_package_raised_the_error(self):
-        deeper = self.OUTPUT.replace("KeyError", '  File "/usr/lib/numpy/core.py", line 3, in f\n    return 1\nKeyError')
-        for output, expected in ((self.OUTPUT, "eval.py line 6: print('score', accuracy())"), (deeper, None)):
+        deeper = self.OUTPUT.replace("KeyError", '  File "/usr/local/lib/python3.12/site-packages/numpy/core.py", line 3, in f\n    1\nKeyError')
+        python = self.OUTPUT.replace("KeyError", '  File "/usr/local/lib/python3.12/json/decoder.py", line 3, in f\n    1\nKeyError')
+        for output, expected in ((self.OUTPUT, "eval.py line 6: print('score', accuracy())"), (deeper, "the installed package numpy, "), (python, "")):
             case = self.current()
             runs.attempt(case, self.docker(code=1, output=output))
-            self.assertEqual(tools.call("status", {})["last_attempt"].get("failed_at"), expected)
+            got = tools.call("status", {})["last_attempt"].get("failed_at", "")
+            self.assertTrue(got.startswith(expected) and bool(got) == bool(expected), got)
             case.close({"verdict": "failed", "reason": "next"})
 
     def test_the_fixer_sees_the_default_and_the_next_crash(self):

@@ -118,6 +118,11 @@ def _imports(case: Case) -> list[str]:
         return imports.outside(runs.checkout(case, Path(folder) / "repo"), case.claim()["command"])
 
 
+def _in_package(name: str) -> str:
+    return (f"the installed package {name}, not the paper's code. Its files cannot be read or edited. Change its version or the Python "
+            "version, or add a package that it needs, with repro_submit_environment")
+
+
 def status() -> dict:
     case = Case.current()
     claim, last, result = case.claim(), case.last_attempt(), case.result()
@@ -131,9 +136,12 @@ def status() -> dict:
         found["history"] = report.steps(case)
     if step == "fixer":  # Only until a fix is in. After that, the old error would look like proof that the fix did not work.
         found["last_attempt"] = {k: last.get(k) for k in ("number", "problem", "errors")}
-        if (crash := last.get("frames")) and crash[-1]["path"]:  # Not when a package raised it: that is no reason to edit the code.
-            found["last_attempt"]["failed_at"] = report.place(crash[-1])
-            found["last_attempt"]["also"] = runs.related(case, crash[-1])
+        crash = (last.get("frames") or [{}])[-1]
+        if crash.get("path"):
+            found["last_attempt"]["failed_at"] = report.place(crash)
+            found["last_attempt"]["also"] = runs.related(case, crash)
+        elif crash.get("package"):
+            found["last_attempt"]["failed_at"] = _in_package(crash["package"])
         found["last_attempt"]["output_end"] = last["tail"][-2500:]
     if result:
         found["result"] = _result(result)

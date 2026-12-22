@@ -1,0 +1,2 @@
+{"time": "2026-12-22T08:24:28+0000", "event": "triage", "status": "not_attempted", "device": "cpu", "reasons": ["needs about 18000 MiB of GPU memory; NVIDIA GeForce RTX 4060 Laptop GPU has 7588 MiB usable", "needs 40000 MB of system memory; this machine has 7791 MB"]}
+{"time": "2026-12-22T08:24:28+0000", "event": "verdict", "verdict": "not_attempted", "reason": "needs about 18000 MiB of GPU memory; NVIDIA GeForce RTX 4060 Laptop GPU has 7588 MiB usable; needs 40000 MB of system memory; this machine has 7791 MB"}

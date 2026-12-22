@@ -1,0 +1,67 @@
+{
+  "case": "whisper-auto-20261222-082957",
+  "verdict": "failed",
+  "reason": "no clean run after 6 attempts and 3 minutes",
+  "claim": {
+    "id": "whisper",
+    "shows": "Notebook turned into a script, then speech recognition on the GPU",
+    "paper": "https://arxiv.org/abs/2212.04356",
+    "source": "Output of the last cell of notebooks/LibriSpeech.ipynb: 4.26% word error rate, base.en on test-clean",
+    "repo": "https://github.com/openai/whisper",
+    "commit": "86098128c0b4f24f0e2aa2994de830614b474227",
+    "notebook": "notebooks/LibriSpeech.ipynb",
+    "command": "python repro_notebook.py",
+    "eval_files": [
+      "repro_notebook.py"
+    ],
+    "downloads": [
+      {
+        "path": ".cache/test-clean.tar.gz",
+        "sha256": "39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23",
+        "url": "https://www.openslr.org/resources/12/test-clean.tar.gz"
+      },
+      {
+        "path": ".cache/whisper/base.en.pt",
+        "sha256": "25a8566e1d0c1e2231d1c762132cd20e0f96a85d16145c3a00adf5d1ac670ead",
+        "url": "https://openaipublic.azureedge.net/main/whisper/models/25a8566e1d0c1e2231d1c762132cd20e0f96a85d16145c3a00adf5d1ac670ead/base.en.pt"
+      }
+    ],
+    "metric": {
+      "pattern": "^WER: (\\d+\\.\\d+) %"
+    },
+    "value": "4.26",
+    "tolerance": "0.1",
+    "runs": 2,
+    "deterministic": true,
+    "timeout_s": 1800,
+    "needs": {
+      "vram_mib": 3000,
+      "ram_mb": 6000,
+      "download_mb": 490,
+      "cpu_path": true
+    },
+    "mode": "auto"
+  },
+  "environment": {
+    "python": "3.11",
+    "pip": [
+      "setuptools>=61.2",
+      "numba",
+      "numpy",
+      "torch",
+      "tqdm",
+      "more-itertools",
+      "tiktoken",
+      "jiwer",
+      "torchaudio",
+      "pandas",
+      "regex",
+      "ipywidgets",
+      "torchcodec"
+    ],
+    "torch_index": "cu128"
+  },
+  "patches": [],
+  "attempts": 6,
+  "attempt_seconds": 182
+}

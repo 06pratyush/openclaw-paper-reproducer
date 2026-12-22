@@ -1,0 +1,8 @@
+{"time": "2026-12-22T08:27:04+0000", "event": "triage", "status": "run", "device": "cuda", "reasons": []}
+{"time": "2026-12-22T08:27:13+0000", "event": "environment", "spec": {"python": "3.11", "pip": ["numpy", "torch", "scipy"], "torch_index": "cu128"}}
+{"time": "2026-12-22T08:27:16+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 3266, "unloaded": []}
+{"time": "2026-12-22T08:27:31+0000", "event": "attempt", "number": 1, "code": 0, "problem": "", "seconds": 12}
+{"time": "2026-12-22T08:27:33+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 3266, "unloaded": []}
+{"time": "2026-12-22T08:27:42+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 3266, "unloaded": []}
+{"time": "2026-12-22T08:27:50+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 3266, "unloaded": []}
+{"time": "2026-12-22T08:28:02+0000", "event": "verdict", "verdict": "did_not_match", "reason": "measured 82.97, claimed 81.5, gap +1.47, allowed 0.5"}

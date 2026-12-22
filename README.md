@@ -122,6 +122,20 @@ The first run of `whisper` downloads 490 MB and that of `resnet20` 170 MB. CIFAR
 They were chosen to show different things, and tried by hand before any agent ran them, so the results are not a success rate.
 To add one, write a claim file like [demos/sgc.json](demos/sgc.json). The command and metric come from you, not from an agent.
 
+## Results
+
+One official run per paper in auto mode, on an 8 GB laptop GPU with `qwen3.5:4b`:
+
+| Paper | Verdict | Measured | Claimed |
+| --- | --- | --- | --- |
+| `sgc` | Reproduced | 81.03 | 81.0 ±0.5 |
+| `pygcn` | Did not match | 82.97 | 81.5 ±0.5 |
+| `resnet20` | Failed, because auto mode refuses the edit it needs | none | 91.73 ±0.1 |
+| `slicegpt-6b7` | Not attempted, because it does not fit the GPU | none | 11.90 ±0.12 |
+| `whisper` | Failed: out of attempts, one package short | none | 4.26 ±0.1 |
+
+[samples/](samples/README.md) has the full record of each run and what these results do and do not show.
+
 ## Tests
 
 ```bash

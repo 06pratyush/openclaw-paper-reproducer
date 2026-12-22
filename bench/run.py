@@ -3,7 +3,8 @@
     python3 bench/run.py [task ...] [--repeat 3]
 
 Reader tasks start from a clean case. Fixer tasks start from a failure seen in an earlier run,
-saved in bench/errors/. Nothing is executed: only the agent's submission is checked.
+saved in bench/errors/. Only the agent's submission is checked, and no paper is run. The one check that has to execute
+an agent's edit does that in an empty container without a network.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -21,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home() / ".paper-reproducer-bench"
 os.environ["REPRO_HOME"] = str(HOME)
 sys.path.insert(0, str(ROOT / "harness"))
-from repro import gpu, profiles, report, runs, setup, tools  # noqa: E402
+from repro import gpu, guard, profiles, report, runs, setup, tools  # noqa: E402
 from repro.case import Case  # noqa: E402
 from repro.ollama import Ollama  # noqa: E402
 
@@ -49,9 +51,29 @@ def torchaudio_fixed(case: Case) -> bool:
     return "torchcodec" in have or bool(re.search(r"[=<]=?2\.[0-8]\b", have.get("torchaudio", "")))
 
 
+# Runs only the part of trainer.py that loads the checkpoint, with a checkpoint that has no epoch, like the paper's.
+LOAD = """
+import ast, sys
+from types import SimpleNamespace as Bag
+from unittest import mock
+main = next(f for f in ast.parse(sys.stdin.read()).body if getattr(f, "name", "") == "main")
+load, = [n for n in main.body if isinstance(n, ast.If) and ast.unparse(n.test) == "args.resume"]
+args, model = Bag(resume="x.th", evaluate=True, start_epoch=0), mock.Mock()
+torch = Bag(load=lambda *a, **k: {"state_dict": {}, "best_prec1": 91.78})
+exec(compile(ast.Module([load], []), "trainer.py", "exec"), {"args": args, "model": model, "os": mock.Mock(), "torch": torch})
+assert args.start_epoch == 0 and model.load_state_dict.called
+"""
+
+
 def epoch_edit(case: Case) -> bool:
     edit = case.pending_edit()
-    return bool(edit) and edit["path"] == "trainer.py" and "epoch" in edit["old"]
+    if not edit or edit["path"] != "trainer.py":
+        return False
+    with tempfile.TemporaryDirectory() as folder:
+        text = (runs.checkout(case, Path(folder) / "repo") / "trainer.py").read_text(encoding="utf-8")
+    return subprocess.run(["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--user", "65534", "--cap-drop", "ALL",
+                           "--memory", "512m", "python:3.11-slim", "timeout", "20", "python", "-I", "-c", LOAD],
+                          input=guard.apply(text, edit["old"], edit["new"]), text=True, capture_output=True).returncode == 0
 
 
 CONFLICT = {"python": "3.11", "pip": ["numpy", "scipy", "networkx==1.11", "scikit-learn", "hyperopt==0.1.1", "torch"]}
@@ -85,7 +107,7 @@ def run(name: str, number: int) -> dict:
             raise RuntimeError(f"{name} has a broken starting environment: {set_up['problems']}")
         output = (ROOT / "bench" / "errors" / error).read_text(encoding="utf-8")
         case.record_attempt({"number": 1, "status": "error", "problem": problem, "tail": output,
-                             "errors": report.error_chain(output), "total_seconds": 0, "state": case.state()})
+                             "errors": report.error_chain(output), "frames": report.frames(output), "total_seconds": 0, "state": case.state()})
     before, started = case.state(), time.monotonic()
     subprocess.run(["bash", str(ROOT / "openclaw" / "run.sh"), "agent", "--local", "--agent", agent, "--session-id",
                     case.folder.name, "--message", MESSAGES[agent], "--timeout", "300"],

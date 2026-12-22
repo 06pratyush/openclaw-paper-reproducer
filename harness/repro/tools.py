@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
@@ -36,14 +35,12 @@ WORK = {
 }
 STOP = "Your part is done. Do not call another tool. Reply with one sentence that says what you did."
 UNASKED = ("Do not call any tool now. Tell the user: the approval question could not be shown. Open this chat in Telegram, "
-           "in the OpenClaw dashboard or with openclaw/run.sh tui, keep it open, and write: continue")
+           "in the OpenClaw dashboard or with openclaw/run.sh chat, keep it open, and write: continue")
 MAX_LINES, MAX_CHARS, MAX_MATCHES, MAX_FILES = 120, 6000, 25, 120
 
 
 def preflight(claim: dict, mode: str, card: gpu.Gpu | None, ram: int | None) -> triage.Decision:
-    home = Case.home()
-    disk = shutil.disk_usage(home if home.exists() else home.parent).free // 2**20
-    return triage.decide(claim["needs"], card, disk, mode == "step", ram)
+    return triage.decide(claim["needs"], card, probe.disk_free_mb(Case.home()), mode == "step", ram)
 
 
 def open_case(claim: dict, mode: str) -> tuple[Case, triage.Decision]:
@@ -134,6 +131,9 @@ def status() -> dict:
         found["history"] = report.steps(case)
     if step == "fixer":  # Only until a fix is in. After that, the old error would look like proof that the fix did not work.
         found["last_attempt"] = {k: last.get(k) for k in ("number", "problem", "errors")}
+        if (crash := last.get("frames")) and crash[-1]["path"]:  # Not when a package raised it: that is no reason to edit the code.
+            found["last_attempt"]["failed_at"] = report.place(crash[-1])
+            found["last_attempt"]["also"] = runs.related(case, crash[-1])
         found["last_attempt"]["output_end"] = last["tail"][-2500:]
     if result:
         found["result"] = _result(result)

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run OpenClaw with this project's own config and state, for example: openclaw/run.sh gateway run
+# "openclaw/run.sh chat" starts the Gateway if needed, opens the chat, and stops that Gateway when you leave.
 export REPRO_HOME=${REPRO_HOME:-$HOME/.paper-reproducer}
 export OPENCLAW_STATE_DIR=$REPRO_HOME/openclaw OPENCLAW_CONFIG_PATH=$REPRO_HOME/openclaw/openclaw.json
 tools=$HOME/.paper-reproducer/tools
@@ -9,4 +10,17 @@ tools=$HOME/.paper-reproducer/tools
 env=$(dirname "${BASH_SOURCE[0]}")/../.env
 [ -f "$env" ] && token=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$env" | tail -n 1 | tr -d "\"' \r")
 [ -n "${token:-}" ] && export TELEGRAM_BOT_TOKEN=$token
+if [ "${1:-}" = chat ]; then
+  up() { curl -s -o /dev/null --max-time 2 http://127.0.0.1:18790/; }
+  if ! up; then
+    log=$REPRO_HOME/openclaw/gateway.log
+    openclaw gateway run </dev/null >"$log" 2>&1 & gateway=$!
+    trap 'kill "$gateway" 2>/dev/null; wait "$gateway" 2>/dev/null' EXIT
+    echo "Starting OpenClaw..."
+    for _ in $(seq 90); do up && break; kill -0 "$gateway" 2>/dev/null || break; sleep 1; done
+    up || { tail -n 15 "$log" >&2; echo "OpenClaw did not start. The full log is $log" >&2; exit 1; }
+  fi
+  openclaw tui --session agent:lead:main
+  exit
+fi
 exec openclaw "$@"

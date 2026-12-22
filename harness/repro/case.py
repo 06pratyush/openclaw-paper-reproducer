@@ -91,7 +91,10 @@ class Case:
             problems.append("mode must be step or auto")
         if problems:
             raise ValueError("; ".join(problems))
-        case = cls((home or cls.home()) / "runs" / f"{claim['id']}-{mode}-{time.strftime('%Y%m%d-%H%M%S')}")
+        folder = (home or cls.home()) / "runs" / f"{claim['id']}-{mode}-{time.strftime('%Y%m%d-%H%M%S')}"
+        while folder.exists():  # Two in the same second.
+            folder = folder.with_name(f"{folder.name}b")
+        case = cls(folder)
         for folder in (case.sealed, case.notes, case.folder / "cache" / ".cache"):
             folder.mkdir(parents=True)
         case._write("claim", {**claim, "mode": mode})

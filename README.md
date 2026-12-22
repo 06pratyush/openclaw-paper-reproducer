@@ -49,7 +49,8 @@ you ── OpenClaw Gateway ── lead ──spawns── reader / fixer / repo
 
 You need Linux or WSL2 with an NVIDIA GPU of at least 6 GB, [Docker](https://docs.docker.com/engine/install/)
 with the [NVIDIA container toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
-[Ollama](https://ollama.com/download), Python 3.11 or newer, and Node 26. PyTorch images take about 11 GB of disk each.
+[Ollama](https://ollama.com/download), Python 3.11 or newer, and Node 26. Keep 40 GB of disk free: a PyTorch image takes about
+11 GB, though papers share most of it. On WSL, that means on your Windows drive. When that is full, WSL stops.
 
 In WSL, clone into your Linux home folder. OpenClaw refuses to load plugins from `/mnt/c`.
 
@@ -62,18 +63,15 @@ ollama pull qwen3.5:4b                 # 8 GB cards; see the table below for lar
 export PYTHONPATH=harness
 python3 -m repro doctor                # GPU, driver, Docker, Ollama
 python3 -m repro setup                 # picks the best model that fits, writes the OpenClaw config
-bash openclaw/run.sh gateway run          # leave this running
+bash openclaw/run.sh chat              # starts OpenClaw and opens the chat
 ```
 
-Then, in another terminal, open the chat and type `Reproduce sgc in step mode.`
+When the bottom of the chat says `gateway connected | idle`, type `Reproduce sgc in step mode.` Approval questions appear in
+the chat. **Deny** is preselected: press ↑ and Enter to allow. A question that nobody answers within 10 minutes ends the case,
+and is never taken as a yes. `/exit` closes the chat and stops OpenClaw.
 
-```bash
-bash openclaw/run.sh tui --session agent:lead:main
-```
-
-Keep it open: approval questions appear there, and a question that nobody can see is never taken as a yes.
-You can also answer from any terminal with `openclaw/run.sh approvals pending` and `approvals resolve`. Auto mode
-asks nothing, so a single command is enough:
+Auto mode asks nothing. You can type it in the chat too, or use it in a script while `bash openclaw/run.sh gateway run` runs in
+another terminal:
 
 ```bash
 bash openclaw/run.sh agent --agent lead --message "Reproduce sgc in auto mode."

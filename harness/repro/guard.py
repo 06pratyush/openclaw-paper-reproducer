@@ -128,10 +128,34 @@ def find(text: str, old: str) -> str:
     raise ValueError("the lines of old text do not follow each other in the file. Replace fewer lines")
 
 
+def _reindent(text: str, given: str, real: str, new: str) -> str:
+    """Move new to the right by as much as the model moved old to the left when it copied it from the file."""
+    start = text.index(real)
+    before = text[text.rfind("\n", 0, start) + 1:start]
+    if before.strip():  # The edit starts in the middle of a line.
+        return new
+
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip(" "))
+
+    in_file = {line.strip(): indent(line) for line in (before + real).splitlines()}
+    copied = [line for line in given.splitlines() if line.strip() in in_file and line.strip()]
+    moved = {in_file[line.strip()] - indent(line) for line in copied}
+    if len(moved) != 1 or (by := moved.pop()) <= 0:
+        return new
+    if len(copied) == 1 and all(indent(line) >= by for line in new.splitlines()[1:] if line.strip()):
+        # Maybe only the first line lost its indentation. If the file is fine with new as it is, it did.
+        if not _parses(text.replace(real, new)) or _parses(text):
+            return new
+    lines = [" " * by + line if line.strip() else line for line in new.splitlines(keepends=True)]
+    return "".join(lines).removeprefix(before)  # What stands before the edit stays in the file.
+
+
 def whole_lines(text: str, old: str, new: str) -> tuple[str, str]:
     """The same edit, written as whole lines, so that comparing the two shows everything it does."""
-    old = find(text, old)
+    given, old = old, find(text, old)
     start = text.index(old)
+    new = _reindent(text, given, old, new)
     end = start + len(old)
     first, last = text.rfind("\n", 0, start) + 1, text.find("\n", end)
     last = len(text) if last < 0 else last

@@ -12,6 +12,9 @@ PYTHONS = {"3.8", "3.9", "3.10", "3.11", "3.12", "3.13"}
 INDEXES = {"cpu", "cu118", "cu126", "cu128"}
 # These PyTorch builds were never made for Python 3.8, and pip's error for that ("from versions: none") does not say so.
 NOT_FOR_38 = {"cu126", "cu128"}
+# Their images come with pip 23.0.1, which turns down valid packages on PyTorch's index (it reads "typing_extensions" and
+# "typing-extensions" as two names) and then fails to build them. No choice of packages can get around that.
+OLD_PIP = {"3.8", "3.9", "3.10"}
 FIELDS = {"python", "pip", "apt", "env", "torch_index"}
 _VERSION = r"(==|>=|<=|~=|<|>|!=)[A-Za-z0-9.*+!]+"
 PIP = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?({_VERSION}(,{_VERSION})*)?")
@@ -58,6 +61,8 @@ def dockerfile(spec: dict) -> str:
     if problems:
         raise ValueError("; ".join(problems))
     lines = [f"FROM python:{spec['python']}-slim"]
+    if spec["python"] in OLD_PIP and spec.get("pip"):
+        lines.append("RUN pip install --no-cache-dir --upgrade pip")
     index = f"https://download.pytorch.org/whl/{spec.get('torch_index', 'cpu')}"
     torch = [p for p in spec.get("pip", []) if re.match(r"torch(vision|audio)?(?![A-Za-z0-9._-])", p)]
     codec = [p for p in spec.get("pip", []) if re.match(r"torchcodec(?![A-Za-z0-9._-])", p)]

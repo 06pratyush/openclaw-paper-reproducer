@@ -11,8 +11,9 @@ A run of a paper's code failed. You find the cause and submit exactly one fix.
      `repro_submit_environment` with the full corrected `pip` list, or another `python` version.
    - **A system program or library is missing**, such as FFmpeg or `libGL.so.1`. Submit the Debian package that contains it
      in `apt`. NVIDIA and PyTorch libraries are never in `apt`.
-   - **The paper's own code is wrong.** The error is raised in a file of the repo. Use `repro_read` to see the
-     lines around it, then call `repro_submit_edit`. Copy `old` exactly from the file, and change as
+   - **The paper's own code is wrong.** `failed_at` names the line of the repo that raised the error. `also` says
+     which value to use when one is missing, and which other lines need the same fix. Put all of it in one edit. Use
+     `repro_read` to see the lines, then call `repro_submit_edit`. Copy `old` exactly from the file, and change as
      little as possible.
 3. Change the environment when that can solve it. Edit code only when it cannot.
 

@@ -45,14 +45,26 @@ def _git(folder: Path, *args: str, index: Path | None = None) -> str:
 
 
 def fetch(case: Case) -> Path:
-    """The pinned commit, downloaded once per case. Git checks its hash."""
+    """The pinned commit, downloaded once and then copied into each case. Git works out every hash again for each copy."""
     claim, mirror = case.claim(), case.folder / "source.git"
     if not mirror.exists():
-        mirror.mkdir()
-        _git(mirror, "init", "-q", "--bare")
-        _git(mirror, "fetch", "-q", "--depth", "1", claim["repo"], claim["commit"])
-        _git(mirror, "update-ref", "refs/heads/pinned", claim["commit"])
+        kept = case.folder.parent.parent / "repos" / f"{claim['commit']}.git"
+        if not kept.exists():
+            _mirror(claim["repo"], claim["commit"], kept)
+        _mirror(str(kept), claim["commit"], mirror)
     return mirror
+
+
+def _mirror(source: str, commit: str, target: Path) -> None:
+    """Built next to its place and then renamed, so a download that was cut off is never mistaken for a full one."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+        building = Path(folder) / "new.git"
+        building.mkdir()
+        _git(building, "init", "-q", "--bare")
+        _git(building, "fetch", "-q", "--depth", "1", source, commit)
+        _git(building, "update-ref", "refs/heads/pinned", commit)
+        building.rename(target)
 
 
 def checkout(case: Case, into: Path) -> Path:
@@ -112,11 +124,16 @@ def propose_edit(case: Case, path: str, old: str, new: str) -> dict:
     with tempfile.TemporaryDirectory() as folder:
         repo = checkout(case, Path(folder) / "repo")
         try:
-            old, new = guard.whole_lines(guard.resolve(repo, path).read_text(encoding="utf-8"), old, new)
+            text = guard.resolve(repo, path).read_text(encoding="utf-8")
+            old, new = guard.whole_lines(text, old, new)
         except (ValueError, OSError) as err:
             problem = str(err) if isinstance(err, ValueError) else f"no such file in the repo: {path}"
             case.log("edit not usable", path=path, old=old, new=new, reason=problem)
             return {"status": "rejected", "problems": [problem]}
+        if (missed := _misses_the_crash(last, case.state(), path, text, old, new)) and case.first_time("edit elsewhere", [path, old, new]):
+            case.log("edit not usable", path=path, old=old, new=new, reason=missed)
+            return {"status": "rejected", "problems": [missed, *related(case, _in_repo(last)[-1])],
+                    "do": "Correct the edit and call repro_submit_edit again. If you are sure that it is right, send the same one again."}
         decision = guard.judge_edit(repo, path, old, new, claim["value"], set(claim.get("eval_files", [])))
     patch = {"path": path, "old": old, "new": new, "action": decision.action, "category": decision.category}
     patch_hash = case.patch_hash(patch)
@@ -137,6 +154,54 @@ def propose_edit(case: Case, path: str, old: str, new: str) -> dict:
             "Change fewer lines: only what the error needs"]}
     case.set_pending(patch)
     return {"status": "waiting", "reason": f"a person decides before the next attempt: {decision.reason}"}
+
+
+KEY = r"\w+\[\s*['\"](\w+)['\"]\s*\]"
+
+
+def related(case: Case, crash: dict) -> list[str]:
+    """What the rest of the file says about the line that crashed. A small model does not go and look for it.
+
+    A line that reads the same missing key would crash next, and an option's default is the value to use without that key.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        file = guard.resolve(checkout(case, Path(folder) / "repo"), crash["path"])
+        if not file.is_file():  # Something that the run itself wrote.
+            return []
+        text = file.read_text(encoding="utf-8", errors="replace")
+    lines = [(n, line.strip()[:160]) for n, line in enumerate(text.splitlines(), 1) if n != crash["line"]]
+    found = []
+    if variable := re.match(r"[\w.]*?(\w+)\s*=[^=]", crash["code"]):
+        name = variable[1].replace("_", "[_-]")  # --start-epoch on the command line is start_epoch in the code
+        found += [f"line {n} gives {variable[1]} the value {got[1]} when nothing else sets it: {line}" for n, line in lines
+                  if (got := re.search(rf"--{name}\b.*default\s*=\s*([^,)]+)", line))]
+    for key in re.finditer(KEY, crash["code"]):
+        found += [f"line {n} reads {key[0]} too, so it would crash next: {line}" for n, line in lines if key[0] in line]
+    return found[:6]
+
+
+def _in_repo(last: dict | None) -> list[dict]:
+    return [frame for frame in (last or {}).get("frames", []) if frame["path"]]
+
+
+def _misses_the_crash(last: dict | None, state: str, path: str, text: str, old: str, new: str) -> str | None:
+    """Whether the same error would come back after this edit, as far as one can tell without running it."""
+    crash = _in_repo(last)
+    if not crash or last["state"] != state:
+        return None
+    first = text[:text.index(old)].count("\n") + 1
+    changed = range(first, first + max(1, len(old.splitlines())))
+    if not any(f["path"] == path and f["line"] in changed for f in crash):
+        return f"the run stopped at {report.place(crash[-1])}. This edit does not change that line, so the same error would come back."
+    if path != crash[-1]["path"] or not any(e.startswith("KeyError") for e in last["errors"]):
+        return None
+    for key in re.finditer(KEY, crash[-1]["code"]):
+        if "setdefault" in new or re.search(re.escape(key[0]) + r"\s*=[^=]", new):
+            continue  # The edit adds the key, so later lines can read it.
+        for n, line in enumerate(text.splitlines(), 1):
+            if n not in changed and n > crash[-1]["line"] and key[0] in line:
+                return f"line {n} reads {key[0]} too, so the same error would come back there: {line.strip()[:160]}. Replace all these lines in one edit."
+    return None
 
 
 def check_ready(case: Case, action: str) -> None:
@@ -236,7 +301,8 @@ def attempt(case: Case, execute=container.execute, client: Ollama | None = None)
     seconds = round(time.monotonic() - started)
     client.prepare_return()
     outcome = {"status": "ok" if result.ok else "error", "number": number, "problem": result.problem,
-               "tail": result.output[-3000:], "errors": [] if result.ok else report.error_chain(result.output)}
+               "tail": result.output[-3000:], "errors": [] if result.ok else report.error_chain(result.output),
+               "frames": [] if result.ok else report.frames(result.output)}
     total = last["total_seconds"] + seconds
     case.record_attempt({**outcome, "total_seconds": total, "state": state})
     if not result.ok and not can_retry(outcome):

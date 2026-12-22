@@ -5,6 +5,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
@@ -84,6 +85,21 @@ class Guard(unittest.TestCase):
         self.assertEqual(shown("a = 1\n", "a = 1; "), ["- a = 1", "- b = 2", "+ a = 1;     b = 2"])  # the lost line break shows
         self.assertEqual(shown("    b = 2", "  b = 2"), ["-   b = 2", "+ b = 2"])
 
+    def test_lost_indentation_is_put_back(self):
+        text = "def f(a):\n    if a:\n        x = a['n']\n        print('{}'\n              .format(x))\n    return a\n"
+        good = text.replace("x = a['n']", "if 'n' in a:\n            x = a['n']\n        else:\n            x = 0")
+        for old, new in (
+                ("x = a['n']", "if 'n' in a:\n    x = a['n']\nelse:\n    x = 0"),  # everything moved to the left
+                ("    x = a['n']", "    if 'n' in a:\n        x = a['n']\n    else:\n        x = 0"),
+                ("x = a['n']", "if 'n' in a:\n            x = a['n']\n        else:\n            x = 0"),  # only the first line
+                ("        x = a['n']", "        if 'n' in a:\n            x = a['n']\n        else:\n            x = 0"),  # nothing
+                ("if a:\n    x = a['n']\n    print('{}'.format(x))",  # with two lines joined
+                 "if a:\n    if 'n' in a:\n        x = a['n']\n    else:\n        x = 0\n    print('{}'\n          .format(x))")):
+            self.assertEqual(guard.apply(text, *guard.whole_lines(text, old, new)), good, (old, new))
+        short = "def f(a):\n    x = 1\n    return a\n"  # Here the second line of new is as far to the right as the first should be.
+        self.assertEqual(guard.apply(short, *guard.whole_lines(short, "x = 1", "if a:\n    x = 1")), short.replace("x = 1", "if a:\n        x = 1"))
+        self.assertEqual(guard.apply(short, *guard.whole_lines(short, "x = 1", "x = 1\n    y = 2")), short.replace("x = 1", "x = 1\n    y = 2"))
+
     def test_says_which_line_was_copied_wrong(self):
         text = "a = load(path)\nb = a['epoch']\nc = b\nc = b\n"
         for old, problem in (("a = load(path)\nb = a['epochs']", "Line 2 of the file is: b = a['epoch']"), ("c = b", "appears 2 times"),
@@ -117,6 +133,11 @@ class Environment(unittest.TestCase):
         self.assertIn('--index-url https://download.pytorch.org/whl/cpu "torchcodec"', layers("torch", "torchcodec", "numpy")[1])
         text = envspec.dockerfile({**SPEC, "apt": ["ffmpeg"]})
         self.assertLess(text.index("torch==2.8.0"), text.index("ffmpeg"))
+
+    def test_old_pip_is_replaced_before_it_can_break_an_install(self):
+        def first_install(python):
+            return next(x for x in envspec.dockerfile({**SPEC, "python": python}).splitlines() if "pip install" in x)
+        self.assertEqual([first_install(v).endswith("--upgrade pip") for v in ("3.9", "3.10", "3.11")], [True, True, False])
 
     def test_says_when_this_gpu_has_no_pytorch_for_a_python_version(self):
         old = {**SPEC, "python": "3.8"}
@@ -418,6 +439,12 @@ class Report(unittest.TestCase):
                 ("Killed\n", "Killed"), ("", "no output")):
             self.assertEqual(reports.error_line(output), line)
 
+    def test_a_failed_build_is_reported_by_its_cause(self):
+        output = ("  error: subprocess-exited-with-error\n      ERROR: No matching distribution found for flit_core\n"
+                  "error: subprocess-exited-with-error\n")
+        self.assertEqual(reports.error_line(output), "ERROR: No matching distribution found for flit_core")
+        self.assertEqual(reports.error_line("error: subprocess-exited-with-error\n"), "error: subprocess-exited-with-error")
+
     def test_a_failed_install_shows_what_pip_said_and_not_our_dockerfile(self):
         output = ("#6 1.2 Collecting x\n#6 1.3 ERROR: Cannot install a\n#6 1.3 \n#6 1.3   a needs c\n#6 1.4 [notice] new pip\n"
                   "#6 ERROR: process \"pip\" failed\n > [3/4] RUN pip\n1.3 ERROR: x\nDockerfile:3\n  3 | >>> RUN pip install a\n")
@@ -600,6 +627,83 @@ class Steering(ToolSetup, unittest.TestCase):
         self.assertEqual(Case.current().result()["verdict"], "not_attempted")
 
 
+class Crash(ToolSetup, unittest.TestCase):
+    OUTPUT = ('Traceback (most recent call last):\n  File "/work/eval.py", line 6, in main\n    print(\'score\', accuracy())\n'
+              "KeyError: 'x'\n")
+
+    def test_the_fixer_is_told_the_line_unless_a_package_raised_the_error(self):
+        deeper = self.OUTPUT.replace("KeyError", '  File "/usr/lib/numpy/core.py", line 3, in f\n    return 1\nKeyError')
+        for output, expected in ((self.OUTPUT, "eval.py line 6: print('score', accuracy())"), (deeper, None)):
+            case = self.current()
+            runs.attempt(case, self.docker(code=1, output=output))
+            self.assertEqual(tools.call("status", {})["last_attempt"].get("failed_at"), expected)
+            case.close({"verdict": "failed", "reason": "next"})
+
+    def test_the_fixer_sees_the_default_and_the_next_crash(self):
+        text = ("p.add_argument('--start-epoch', default=0)\nargs.start_epoch = saved['epoch']\nprint(saved['epoch'])\n"
+                "save({'epoch': epoch})\nrestart_epochs = 1\n")
+        (self.source / "eval.py").write_text(text)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "y"], cwd=self.source, check=True)
+        self.commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.source, capture_output=True, text=True).stdout.strip()
+        case = self.current()
+        runs.attempt(case, self.docker(code=1, output='  File "/work/eval.py", line 2, in <module>\n    args.start_epoch = saved[\'epoch\']\n'
+                                                      "KeyError: 'epoch'\n"))
+        self.assertEqual(tools.call("status", {})["last_attempt"]["also"], [
+            "line 1 gives start_epoch the value 0 when nothing else sets it: p.add_argument('--start-epoch', default=0)",
+            "line 3 reads saved['epoch'] too, so it would crash next: print(saved['epoch'])"])
+        for old, new, status, message in (
+                ("args.start_epoch = saved['epoch']", "args.start_epoch = saved.get('epoch', 0)", "rejected", "line 3 reads saved['epoch'] too"),
+                ("args.start_epoch = saved['epoch']", "saved.setdefault('epoch', 0)\nargs.start_epoch = saved['epoch']", "refused", None)):
+            got = runs.propose_edit(case, "eval.py", old, new)
+            self.assertEqual(got["status"], status, got)
+            self.assertIn(message or "", str(got.get("problems")))
+
+    def test_an_edit_somewhere_else_is_sent_back_once(self):
+        case = self.current()
+        runs.attempt(case, self.docker(code=1, output=self.OUTPUT))
+        elsewhere = ("eval.py", "import numpy as np\n", "import numpy as np\nx = 1\n")
+        got = runs.propose_edit(case, *elsewhere)
+        self.assertEqual(got["status"], "rejected")
+        self.assertIn("stopped at eval.py line 6", got["problems"][0])
+        self.assertEqual(case.result(), None)
+        self.assertEqual(runs.propose_edit(case, *elsewhere)["status"], "refused")
+
+    def test_a_crash_in_a_package_or_in_a_file_that_the_run_wrote(self):
+        for last_frame in ('  File "/usr/lib/numpy/core.py", line 3, in f\n    return 1\n', '  File "/work/made.py", line 1, in f\n    x = 1\n'):
+            case = self.current()
+            runs.attempt(case, self.docker(code=1, output=self.OUTPUT.replace("KeyError", last_frame + "KeyError")))
+            self.assertIn("output_end", tools.call("status", {})["last_attempt"])
+            self.assertEqual(runs.propose_edit(case, "eval.py", "import numpy as np\n", "import numpy as np\nx = 1\n")["status"], "rejected")
+            case.close({"verdict": "failed", "reason": "next"})
+
+    def test_an_edit_of_that_line_is_judged_at_once(self):
+        case = self.current()
+        runs.attempt(case, self.docker(code=1, output=self.OUTPUT))
+        self.assertEqual(runs.propose_edit(case, "eval.py", "accuracy())", "round(accuracy(), 2))")["status"], "refused")
+
+
+class Repos(Setup, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.kept = self.home / "repos" / f"{self.commit}.git"
+        runs._mirror(str(self.source), self.commit, self.kept)
+
+    def test_a_repo_is_downloaded_once(self):
+        case = Case.create(claim(commit=self.commit), "auto", self.home)  # its address does not exist
+        self.assertEqual((runs.checkout(case, self.home / "out") / "eval.py").read_text(), EVAL)
+        self.assertEqual([p.name for p in self.kept.parent.iterdir()], [self.kept.name])
+
+    def test_a_kept_repo_that_was_changed_is_not_used(self):
+        blob = subprocess.run(["git", "rev-parse", f"{self.commit}:eval.py"], cwd=self.source, capture_output=True, text=True).stdout.strip()
+        stored = self.kept / "objects" / blob[:2] / blob[2:]
+        self.assertTrue(stored.exists())
+        stored.chmod(0o644)
+        text = EVAL.replace("accuracy()", "92.60").encode()
+        stored.write_bytes(zlib.compress(b"blob %d\0" % len(text) + text))
+        with self.assertRaises(RuntimeError):
+            runs.fetch(Case.create(claim(commit=self.commit), "auto", self.home))
+
+
 class Publish(Setup, unittest.TestCase):
     def test_the_record_is_copied_without_the_serial_number_and_never_replaced(self):
         case, samples = self.open("auto"), self.home / "samples"
@@ -615,6 +719,11 @@ class Publish(Setup, unittest.TestCase):
         self.assertEqual((json.loads((target / "run.json").read_text())["case"], everything.count('"RTX"')), (case.folder.name, 2))
         with self.assertRaisesRegex(RuntimeError, "already published"):
             reports.publish(case, samples)
+        again = self.open("auto")
+        again.close({"verdict": "reproduced", "reason": "y"})
+        reports.write(again, "It worked.")
+        self.assertEqual(reports.publish(again, samples).name, "toy-auto-2")
+        self.assertEqual(json.loads((target / "run.json").read_text())["verdict"], "failed")
 
 
 class Telegram(unittest.TestCase):

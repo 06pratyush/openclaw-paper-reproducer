@@ -8,6 +8,7 @@ from .gpu import Gpu
 from .profiles import RESERVE_MIB
 
 MAX_DOWNLOAD_MB = 1024
+KEEP_FREE_MB = 5000  # For the packages, and so that a run never fills the disk
 
 
 @dataclass
@@ -40,8 +41,8 @@ def decide(needs: dict, card: Gpu | None, disk_free_mb: int, step_mode: bool, ra
         stop.append(f"needs {needs['ram_mb']} MB of system memory; this machine has {ram_mb} MB")
 
     download = needs.get("download_mb", 0)
-    if download * 2 > disk_free_mb:
-        stop.append(f"needs {download * 2} MB of disk to download and unpack; {disk_free_mb} MB is free")
+    if download * 2 + KEEP_FREE_MB > disk_free_mb:
+        stop.append(f"needs {download * 2 + KEEP_FREE_MB} MB of free disk; {disk_free_mb} MB is free")
     elif download > MAX_DOWNLOAD_MB:
         ask.append(f"downloads {download} MB, over the {MAX_DOWNLOAD_MB} MB limit")
 

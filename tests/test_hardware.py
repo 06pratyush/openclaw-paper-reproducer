@@ -2,8 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from repro import gpu, profiles, triage
+from repro import gpu, probe, profiles, triage
 from repro.ollama import Ollama, OllamaError, read_ahead
 
 ROW = "0, GPU-a, NVIDIA GeForce RTX 4060 Laptop GPU, 8188, 7956, 617.14, 8.9\n"
@@ -139,6 +140,19 @@ class Triage(unittest.TestCase):
 
     def test_system_memory_counts_too(self):
         self.assertIn("system memory", self.decide("slicegpt-6b7", card(24564), ram=15700).reasons[0])
+
+    def test_a_nearly_full_disk_stops_even_a_small_paper(self):
+        got = triage.decide({"vram_mib": 1000}, card(8188), 1900, False)
+        self.assertEqual((got.status, len(got.reasons)), ("not_attempted", 1))
+        self.assertIn("free disk", got.reasons[0])
+
+    def test_wsl_counts_the_windows_drive(self):
+        sizes = {"/home/me": 800, "/mnt/c": 2}
+        with mock.patch.object(probe.shutil, "disk_usage", lambda p: mock.Mock(free=sizes[p.as_posix()] * 2**30)), \
+                mock.patch.object(probe.Path, "exists", lambda p: p.as_posix() in sizes):
+            for system, expected in (("6.6.87-microsoft-standard-WSL2", 2), ("6.8.0-generic", 800)):
+                with mock.patch.object(probe.platform, "release", lambda system=system: system):
+                    self.assertEqual(probe.disk_free_mb(Path("/home/me")), expected * 1024)
 
     def test_no_gpu_asks_only_when_the_repo_has_a_cpu_path(self):
         self.assertEqual(self.decide("sgc", None).status, "ask")

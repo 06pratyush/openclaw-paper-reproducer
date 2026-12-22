@@ -42,6 +42,8 @@ def error_line(output: str) -> str:
     main = output.split("\nException ignored in")[0]
     lines = [line.strip() for line in (main if "Error" in main else output).splitlines() if line.strip()]
     install = [line for line in lines if re.match(r"(ERROR|E|error): ", line)]
+    # pip announces a failed build with this, and says what was wrong on a later line.
+    install = [line for line in install if "subprocess-exited-with-error" not in line] or install
     return (error_chain(main)[-1:] or install[:1] or lines[-1:] or ["no output"])[0][:200]
 
 
@@ -57,6 +59,18 @@ def error_chain(output: str) -> list[str]:
             found.append(" ".join(part.strip() for part in (line, *message))[:300])
     found = list(dict.fromkeys(found))
     return found if len(found) <= 4 else [*found[:3], found[-1]]
+
+
+def frames(output: str) -> list[dict]:
+    """The lines a crash passed through. `path` is only set for files of the paper's repo, which is mounted at /work."""
+    found = []
+    for file, line, code in re.findall(r'^ *File "([^"\n]+)", line (\d+).*\n? *(.*)', output, re.M):
+        found.append({"path": file.removeprefix("/work/") if file.startswith("/work/") else None, "line": int(line), "code": code[:200]})
+    return found[-30:]
+
+
+def place(frame: dict) -> str:
+    return f"{frame['path']} line {frame['line']}: {frame['code']}"
 
 
 def _change(before: dict, now: dict) -> str:
@@ -143,13 +157,16 @@ def write(case: Case, text: str) -> dict:
 
 
 def publish(case: Case, samples: Path) -> Path:
-    """Copy the record of a finished case. A published result is never replaced, so a bad run cannot be swapped for a better one."""
+    """Copy the record of a finished case. A second run gets a number and stands next to the first, so a bad one cannot be swapped."""
     result, text = case.result(), case.notes / "report.md"
     if result is None or not text.exists():
         raise RuntimeError("only a case with a verdict and a report can be published")
-    target = samples / f"{result['claim']['id']}-{result['claim']['mode']}"
-    if target.exists():
-        raise RuntimeError(f"{target} is already published")
+    base = f"{result['claim']['id']}-{result['claim']['mode']}"
+    for target in (samples / (base if n == 1 else f"{base}-{n}") for n in itertools.count(1)):
+        if not target.exists():
+            break
+        if json.loads((target / "run.json").read_text(encoding="utf-8"))["case"] == case.folder.name:
+            raise RuntimeError(f"this case is already published: {target}")
 
     def clean(value):  # The GPU's serial number identifies the machine and proves nothing.
         return {k: clean(v) for k, v in value.items() if k != "uuid"} if isinstance(value, dict) else value

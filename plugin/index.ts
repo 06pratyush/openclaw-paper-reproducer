@@ -133,6 +133,7 @@ export default definePluginEntry({
     const working = new Set<string>(); // sub-agents that have not come back
     let onCase = false; // the lead's turn is about a case, not some other question from the user
     let unasked = false; // a question reached nobody, so the lead has to stop and say so
+    let reminded = false; // the lead was told that it had not answered
     const agents = ["reader", "fixer", "reporter"];
     const openStep = async () => {
       const now = await harness("brief", {});
@@ -145,25 +146,53 @@ export default definePluginEntry({
     });
     api.on("subagent_ended", (event) => void working.delete(event.targetSessionKey));
 
-    api.on("before_agent_finalize", async (_event, context) => {
+    // In Telegram, OpenClaw offers NO_REPLY to an agent that has nothing to say. It sends nothing, so a small model that
+    // picks it leaves the user without an answer, or without the verdict.
+    const isSilent = (messages: unknown[] = []) => {
+      const last = (messages as { role?: string; content?: unknown }[]).findLast((m) => m?.role === "assistant");
+      const parts = Array.isArray(last?.content) ? last.content : [{ type: "text", text: last?.content }];
+      return parts.filter((p) => p?.type === "text").map((p) => p.text ?? "").join("").trim().toUpperCase() === "NO_REPLY";
+    };
+    const whatTheLeadMissed = async (silent: boolean, runId?: string) => {
+      if (unasked || !(onCase || silent)) return;
+      const step = await openStep();
+      // An agent still counts as working while the lead gets its result, so that only matters if the step is an agent's.
+      if (working.size && agents.includes(step.owner)) return;
+      if (onCase && step.owner && step.owner !== "done") return { text: `This case is not finished. ${step.do}`, key: step.key };
+      if (!silent || reminded) return; // A second silence is taken as meant.
+      const text =
+        "The user got no answer, because NO_REPLY sends nothing. If their last message asks for a paper, call repro_start now. " +
+        "If a case has its verdict, tell them the verdict. Otherwise, answer them.";
+      return { text, key: `silent ${runId ?? Date.now()}` };
+    };
+
+    // First try to keep the turn going. OpenClaw only does that for an agent that has changed nothing in this turn.
+    api.on("before_agent_finalize", async (event, context) => {
+      const revise = (instruction: string, idempotencyKey: string) =>
+        ({ action: "revise" as const, reason: "This is not finished.", retry: { instruction, idempotencyKey } });
+      if (context.agentId === "lead") {
+        const silent = event.lastAssistantMessage?.trim().toUpperCase() === "NO_REPLY" || isSilent(event.messages);
+        const missed = await whatTheLeadMissed(silent, event.runId);
+        return missed && revise(missed.text, missed.key);
+      }
       if (!agents.includes(context.agentId ?? "")) return;
       const step = await openStep();
       if (step.owner !== context.agentId) return;
-      // OpenClaw only does this for an agent that has read things but changed nothing, which is the case that matters.
-      const instruction = "Your part is not done, because nothing was submitted. Call repro_status and do what its `do` field says.";
-      return { action: "revise", reason: "This case is not finished.", retry: { instruction, idempotencyKey: step.key } };
+      return revise("Your part is not done, because nothing was submitted. Call repro_status and do what its `do` field says.", step.key);
     });
 
-    // The lead has usually changed something by then, so it gets a new turn instead.
+    // If the lead has changed something, or stops again, it gets a new turn. OpenClaw cannot ask for an approval in such
+    // a turn, so in step mode the user may have to write "continue".
     api.on("agent_end", async (event, context) => {
-      if (context.agentId !== "lead" || !context.sessionKey || !event.success || !onCase || unasked) return;
+      if (context.agentId !== "lead" || !context.sessionKey || !event.success) return;
       const session = { agentId: "lead", sessionKey: context.sessionKey };
       const expectedTarget = await api.runtime.system.captureSessionEventTarget(session.agentId, session.sessionKey);
-      const step = await openStep();
-      // An agent still counts as working while the lead gets its result, so that only matters if the step is an agent's.
-      if (!step.owner || step.owner === "done" || (working.size && agents.includes(step.owner))) return;
+      const silent = isSilent(event.messages);
+      const missed = await whatTheLeadMissed(silent, event.runId);
+      reminded = silent;
+      if (!missed) return;
       onCase = false; // The next call for the case sets it again.
-      const receipt = api.runtime.system.enqueueSessionEvent(`This case is not finished. ${step.do}`, { ...session, expectedTarget, idempotencyKey: step.key });
+      const receipt = api.runtime.system.enqueueSessionEvent(missed.text, { ...session, expectedTarget, idempotencyKey: missed.key });
       const failed = (err: unknown) => api.logger.warn(`could not send the lead on: ${err}`);
       receipt.settled.catch(failed);
       const accepted = await receipt.accepted;
@@ -182,7 +211,7 @@ export default definePluginEntry({
       return {
         requireApproval: {
           title: gate.title,
-          description: gate.text,
+          description: gate.shown,
           severity: gate.edit ? "critical" : "warning",
           allowedDecisions: ["allow-once", "deny"],
           timeoutMs: 600_000,

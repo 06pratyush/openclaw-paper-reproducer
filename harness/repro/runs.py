@@ -12,7 +12,7 @@ from functools import wraps
 from pathlib import Path
 
 from . import container, downloads, envspec, gpu, guard, notebook, profiles, report, verdict
-from .case import MAX_TEXT, Case, edit_text
+from .case import MAX_TEXT, Case, as_code, edit_text
 from .ollama import Ollama, OllamaError
 
 MAX_ATTEMPTS = 6
@@ -148,7 +148,7 @@ def propose_edit(case: Case, path: str, old: str, new: str) -> dict:
         return {"status": "refused", **case.close({"verdict": "failed", "reason": reason}, refused_edit=patch)}
     if patch_hash in _refused_edits(case):
         return {"status": "rejected", "problems": ["a person has already refused exactly this edit. Propose a different one"]}
-    if (size := len(edit_text(patch))) > MAX_TEXT:
+    if (size := len(as_code(edit_text(patch)))) > MAX_TEXT:
         return {"status": "rejected", "problems": [
             f"a person must approve this edit and see every change. That takes {size} characters, and the most is {MAX_TEXT}. "
             "Change fewer lines: only what the error needs"]}

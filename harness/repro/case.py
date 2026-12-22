@@ -42,6 +42,16 @@ def edit_text(patch: dict) -> str:
     return "\n".join([f"{patch['path']} ({patch['category']})", *changes(patch)])
 
 
+def as_code(text: str) -> str:
+    """For a chat that knows Markdown. Telegram would show "- old" and "+ new" as the same bullet.
+
+    OpenClaw writes "Description: " in front, and a block must start on a new line, so there is a line before it.
+    No text can end the block early, because its fence is longer than any row of backticks in the text.
+    """
+    fence = "`" * max(3, 1 + max(map(len, re.findall("`+", text)), default=0))
+    return f"see below\n{fence}diff\n{text}\n{fence}"
+
+
 def check_claim(claim: dict) -> list[str]:
     missing = REQUIRED - claim.keys()
     if missing:
@@ -237,9 +247,9 @@ class Case:
             if last is None:
                 text = "\n".join([*(self._maybe("preflight") or []), f"Command: {claim['command']}", text])
         number = last["number"] if last else 0
-        if len(text) > MAX_TEXT:
-            text = text[:MAX_TEXT - 4] + " ..."
-        return {"title": title[:MAX_TITLE], "text": text, "edit": action == "attempt" and edit is not None,
+        if len(as_code(text)) > MAX_TEXT:  # Never an edit: propose_edit does not let one through that is this long.
+            text = text[:MAX_TEXT - 50] + " ..."
+        return {"title": title[:MAX_TITLE], "text": text, "shown": as_code(text), "edit": action == "attempt" and edit is not None,
                 "hash": digest([action, number, self.state(), claim])}
 
     def check_gate(self, action: str) -> None:

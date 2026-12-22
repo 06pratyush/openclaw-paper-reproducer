@@ -85,6 +85,12 @@ class Guard(unittest.TestCase):
         self.assertEqual(shown("a = 1\n", "a = 1; "), ["- a = 1", "- b = 2", "+ a = 1;     b = 2"])  # the lost line break shows
         self.assertEqual(shown("    b = 2", "  b = 2"), ["-   b = 2", "+ b = 2"])
 
+    def test_code_cannot_leave_the_block_it_is_shown_in(self):
+        for text in ("- a\n+ b", "+ x = '```'\n- y", "+ ````\n+ `````diff"):
+            _, first, *inside, last = cases.as_code(text).splitlines()
+            self.assertEqual(("\n".join(inside), first), (text, f"{last}diff"))
+            self.assertNotIn(last, text)
+
     def test_lost_indentation_is_put_back(self):
         text = "def f(a):\n    if a:\n        x = a['n']\n        print('{}'\n              .format(x))\n    return a\n"
         good = text.replace("x = a['n']", "if 'n' in a:\n            x = a['n']\n        else:\n            x = 0")
@@ -295,6 +301,7 @@ class Flow(Setup, unittest.TestCase):
         self.assertEqual(runs.propose_edit(case, "eval.py", "accuracy())", "round(accuracy(), 2))")["status"], "waiting")
         shown = case.gate("attempt")
         self.assertIn("+ print('score', round(accuracy(), 2))", shown["text"])
+        self.assertEqual(shown["shown"], f"see below\n```diff\n{shown['text']}\n```")
         runs.decide(case, shown["hash"], "allow")
         runs.propose_edit(case, "eval.py", "accuracy())", "99.0)")  # swapped after the approval
         with self.assertRaisesRegex(RuntimeError, "needs a person's approval"):

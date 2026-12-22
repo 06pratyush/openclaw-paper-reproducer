@@ -89,9 +89,9 @@ python3 -m repro setup                 # should now say "telegram": "on"
 bash openclaw/run.sh gateway run
 ```
 
-Write to your bot as you would in the terminal. Approval questions arrive there with buttons. Only your account can use
-the bot or approve, and the token stays in `.env`. This has been checked against OpenClaw's config rules, not yet with
-a real bot.
+Write to your bot as you would in the terminal. Approval questions arrive there with buttons, and an edit is shown as a diff. Only
+your account can use the bot or approve, and the token stays in `.env`. This was tested against a stand-in for Telegram's server, with
+messages and button presses from the owner and from a stranger, but not yet with a real bot.
 
 | GPU memory | Model | Context |
 | --- | --- | --- |
@@ -122,7 +122,7 @@ To add one, write a claim file like [demos/sgc.json](demos/sgc.json). The comman
 
 ## Results
 
-One official run per paper in auto mode, on an 8 GB laptop GPU with `qwen3.5:4b`:
+Every official run in auto mode, on an 8 GB laptop GPU with `qwen3.5:4b`:
 
 | Paper | Verdict | Measured | Claimed |
 | --- | --- | --- | --- |
@@ -130,7 +130,8 @@ One official run per paper in auto mode, on an 8 GB laptop GPU with `qwen3.5:4b`
 | `pygcn` | Did not match | 82.97 | 81.5 ±0.5 |
 | `resnet20` | Failed, because auto mode refuses the edit it needs | none | 91.73 ±0.1 |
 | `slicegpt-6b7` | Not attempted, because it does not fit the GPU | none | 11.90 ±0.12 |
-| `whisper` | Failed: out of attempts, one package short | none | 4.26 ±0.1 |
+| `whisper`, first run | Failed: out of attempts, one package short | none | 4.26 ±0.1 |
+| `whisper`, second run, on improved code | Reproduced | 4.28 | 4.26 ±0.1 |
 
 [samples/](samples/README.md) has the full record of each run and what these results do and do not show.
 

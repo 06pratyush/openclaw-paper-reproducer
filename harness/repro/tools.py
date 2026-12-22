@@ -103,7 +103,7 @@ def brief() -> dict:
     """The lead's view: what to do now. Shown the error itself, a small model starts fixing it instead of delegating."""
     case = Case.current()
     claim, last, step = case.claim(), case.last_attempt(), _next(case)
-    found = {"case": case.folder.name, "claim": f"{claim['value']} (allowed gap {claim['tolerance']})",
+    found = {"case": case.folder.name, "claim": f"{claim['value']} (allowed gap {claim['tolerance']}). {claim.get('source', '')}",
              "attempts": last["number"] if last else 0, "next": step, "do": STEPS[step]}
     if step in ("attempt", "verify") and case.was_unasked():
         found["do"] = UNASKED
@@ -127,7 +127,7 @@ def status() -> dict:
     case = Case.current()
     claim, last, result = case.claim(), case.last_attempt(), case.result()
     step = _next(case)
-    found = {"do": WORK.get(step, STOP), "case": case.folder.name, "claim": f"{claim['value']} (allowed gap {claim['tolerance']})",
+    found = {"do": WORK.get(step, STOP), "case": case.folder.name, "claim": f"{claim['value']} (allowed gap {claim['tolerance']}). {claim.get('source', '')}",
              "command": claim["command"], "environment": case.environment(),
              "edits": [p["path"] for p in case.patches()]}
     if step == "reader":

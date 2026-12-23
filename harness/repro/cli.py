@@ -22,8 +22,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="repro")
     commands = parser.add_subparsers(dest="name", required=True)
     commands.add_parser("doctor", help="describe this machine")
+    commands.add_parser("check", help="say what this project still needs here, and how to get it")
     commands.add_parser("fit", help="load the best agent model that runs entirely on the GPU")
-    commands.add_parser("setup", help="fit, then write the OpenClaw config for this machine")
+    commands.add_parser("setup", help="download a model if there is none yet, fit, then write the OpenClaw config for this machine")
     commands.add_parser("watch", help="show what the current case is doing, live, until Ctrl+C")
     check = commands.add_parser("triage", help="decide whether this machine can run a claim")
     start = commands.add_parser("start", help="freeze a claim and open a case")
@@ -52,12 +53,20 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             print()
             return 0
+    if args.name == "check":
+        found = probe.needs(setup.ROOT)
+        for name, missing in found:
+            print(f"   {'MISSING' if missing else 'ok     '}  {name}{'. ' + missing if missing else ''}")
+        return int(any(missing for _, missing in found))
     if args.name == "doctor":
         result = probe.hardware()
     elif args.name in ("fit", "setup"):
         card, client = gpu.pick(gpu.detect()), Ollama()
         if card is None:
             raise RuntimeError("no GPU found")
+        options = [choice.model for choice in profiles.candidates(card.total_mib)]
+        if args.name == "setup" and options and not set(options) & set(client.installed()):
+            client.pull(options[0], lambda text: print(text, file=sys.stderr, flush=True))
         choice, entry = profiles.fit(card.total_mib, client)
         result = {"gpu": card.name, "model": choice.model, "num_ctx": choice.num_ctx,
                   "vram_mib": entry["size_vram"] // 2**20, "on_gpu_percent": entry["size_vram"] * 100 // entry["size"]}

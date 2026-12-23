@@ -7,7 +7,7 @@ export OPENCLAW_STATE_DIR=$REPRO_HOME/openclaw OPENCLAW_CONFIG_PATH=$REPRO_HOME/
 [ "${1:-}" = watch ] && PYTHONPATH=$(dirname "${BASH_SOURCE[0]}")/../harness exec python3 -m repro watch
 tools=$HOME/.paper-reproducer/tools
 [ -d "$tools" ] && export PATH=$tools/openclaw/bin:$tools/node/bin:$PATH
-[ -f "$OPENCLAW_CONFIG_PATH" ] || { echo "run this first: PYTHONPATH=harness python3 -m repro setup" >&2; exit 1; }
+[ -f "$OPENCLAW_CONFIG_PATH" ] || { echo "run this first: bash install.sh" >&2; exit 1; }
 # Only the token is read from .env. The file is not run as a script.
 env=$(dirname "${BASH_SOURCE[0]}")/../.env
 [ -f "$env" ] && token=$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$env" | tail -n 1 | tr -d "\"' \r")

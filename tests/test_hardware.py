@@ -1,6 +1,8 @@
 import json
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -179,6 +181,81 @@ class Triage(unittest.TestCase):
     def test_gated_or_multi_gpu_repos_are_not_attempted(self):
         got = triage.decide({"gated": True, "gpus": 4}, card(24564), 100_000, True)
         self.assertEqual((got.status, len(got.reasons)), ("not_attempted", 2))
+
+
+class Needs(unittest.TestCase):
+    """What a newcomer is told before anything is installed."""
+
+    def docker(self, code=0, said="", there=True):
+        with mock.patch.object(probe.shutil, "which", lambda name: there and f"/usr/bin/{name}"):
+            return probe.gpu_in_docker(lambda *a, **k: mock.Mock(returncode=code, stderr=said, stdout=""))
+
+    def test_a_container_that_sees_the_gpu_needs_nothing(self):
+        self.assertEqual(self.docker(said="Unable to find image 'python:3.11-slim' locally\n3.11-slim: Pulling from library/python"), "")
+
+    def test_each_problem_with_docker_has_its_own_advice(self):
+        cases = {
+            "docker: permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock": "usermod",
+            "docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?": "systemctl start docker",
+            # The same two, as Docker 29 says them.
+            "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock": "usermod",
+            "failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running": "systemctl start docker",
+            'docker: Error response from daemon: could not select device driver "" with capabilities: [[gpu]]': "container toolkit",
+            'docker: Error response from daemon: Get "https://registry-1.docker.io/v2/": dial tcp: lookup registry-1.docker.io: no such host': "could not download",
+        }
+        for said, advice in cases.items():
+            self.assertIn(advice, self.docker(125, said + "\n\nRun 'docker run --help' for more information"))
+        self.assertIn("not installed", self.docker(there=False))
+
+    def needs(self, root="/home/me/project", found=None, free_gb=100, ollama=None):
+        with mock.patch.object(probe.gpu, "detect", lambda: [found or card(8188)] if found != "none" else []), \
+                mock.patch.object(probe.platform, "release", lambda: "6.6.87-microsoft-standard-WSL2"), \
+                mock.patch.object(probe, "disk_free_mb", lambda home: free_gb * 1024):
+            return [f"{name}: {missing}" for name, missing in probe.needs(Path(root), ollama or FakeOllama({}, 0), lambda: "") if missing]
+
+    def test_says_only_what_is_missing(self):
+        with mock.patch.object(probe.shutil, "which", lambda name: name):
+            self.assertEqual(self.needs(), [])
+            self.assertIn("No NVIDIA GPU", self.needs(found="none")[0])
+            self.assertIn("at least 6 GB", self.needs(found=card(4096))[0])
+            self.assertIn("Disk: 9 GB free", self.needs(free_gb=9)[0])
+            self.assertIn("ollama serve", self.needs(ollama=Ollama("http://127.0.0.1:9"))[0])
+
+    @unittest.skipIf(Path("/").drive or Path("/").as_posix() != str(Path("/")), "paths look different on Windows")
+    def test_a_folder_on_a_windows_drive_is_refused(self):
+        with mock.patch.object(probe.shutil, "which", lambda name: name):
+            self.assertIn("Linux home folder", self.needs(root="/mnt/c/Users/me/project")[0])
+
+
+class Download(unittest.TestCase):
+    def pull(self, *steps):
+        """Pull from a stand-in for Ollama's server that answers with these steps."""
+        class Server(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write("".join(json.dumps(step) + "\n" for step in steps).encode())
+
+            def log_message(self, *args):
+                pass
+        server, shown = HTTPServer(("127.0.0.1", 0), Server), []
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        try:
+            Ollama(f"http://127.0.0.1:{server.server_port}").pull("m:4b", shown.append)
+        finally:
+            server.server_close()
+        return shown
+
+    def test_says_how_far_it_is_without_a_line_for_every_step(self):
+        big = [{"status": "pulling a", "total": 4 * 10**9, "completed": part * 10**8} for part in range(41)]
+        shown = self.pull({"status": "pulling manifest"}, *big, {"status": "pulling b", "total": 900, "completed": 900}, {"status": "success"})
+        self.assertEqual((len(shown), shown[5]), (11, "downloading m:4b: 50% of 4.0 GB"))
+
+    def test_a_download_that_fails_or_stops_is_an_error(self):
+        with self.assertRaisesRegex(OllamaError, "file does not exist"):
+            self.pull({"status": "pulling manifest"}, {"error": "pull model manifest: file does not exist"})
+        with self.assertRaisesRegex(OllamaError, "stopped before its end"):
+            self.pull({"status": "pulling a", "total": 4 * 10**9, "completed": 10**9})
 
 
 if __name__ == "__main__":

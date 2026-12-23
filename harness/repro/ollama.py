@@ -48,6 +48,24 @@ class Ollama:
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
             raise OllamaError(f"{self.url}{path}: {err}") from err
 
+    def pull(self, model: str, show=print, timeout: float = 300) -> None:
+        """Download a model, and say after every tenth how far it is."""
+        request = urllib.request.Request(self.url + "/api/pull", data=json.dumps({"model": model}).encode(), headers={"Content-Type": "application/json"})
+        step, tenths = {}, set()
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as reply:
+                for step in map(json.loads, reply):
+                    if step.get("error"):
+                        raise OllamaError(f"could not download {model}: {step['error']}")
+                    total = step.get("total", 0)
+                    if total > 10**8 and (tenth := step.get("completed", 0) * 10 // total) not in tenths:  # The other parts are tiny.
+                        tenths.add(tenth)
+                        show(f"downloading {model}: {tenth * 10}% of {total / 10**9:.1f} GB")
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
+            raise OllamaError(f"could not download {model}: {err}") from err
+        if step.get("status") != "success":
+            raise OllamaError(f"the download of {model} stopped before its end. Run this again, and it goes on from there")
+
     def installed(self) -> list[str]:
         return [m["name"] for m in self.call("/api/tags").get("models", [])]
 

@@ -31,7 +31,9 @@ INSTALL_FILES = re.compile(r"(.*/)?(requirements[^/]*\.txt|environment[^/]*\.ya?
 
 GPU_FULL = re.compile(r"CUDA out of memory|CUDA error: out of memory|OutOfMemoryError|RESOURCE_EXHAUSTED: Out of memory", re.I)
 # For code that nobody prepared: find the repo's own packages without installing them, and never wait for a login or a window.
-PREPARE = "export PYTHONPATH=/work:/work/src WANDB_MODE=disabled MPLBACKEND=Agg; "
+PREPARE = ("export PYTHONPATH=/work:/work/src PYTHONUNBUFFERED=1 WANDB_MODE=disabled MPLBACKEND=Agg "
+           # Since version 2.6, PyTorch refuses to load a whole saved model, because it may contain code. In here, that code runs anyway.
+           "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1; ")
 OFFLINE = "export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1; "
 
 
@@ -176,10 +178,13 @@ def confirm(case: Case) -> dict:
 
 @_one_at_a_time
 def propose_environment(case: Case, changes: dict) -> dict:
-    """Fields left out keep their current value."""
+    """Fields left out keep their current value, and so do variables left out of `env`. An empty value removes one."""
     case.check_open()
     _need_claim(case)
-    spec = {name: value for name, value in {**(case.environment() or {}), **changes}.items() if value}
+    now = case.environment() or {}
+    if isinstance(changes.get("env"), dict):  # If a second variable replaced the first, its error would come back.
+        changes = {**changes, "env": {name: value for name, value in {**now.get("env", {}), **changes["env"]}.items() if value != ""}}
+    spec = {name: value for name, value in {**now, **changes}.items() if value}
     problems = envspec.validate(spec)
     if own := [name for name in spec.get("env", {}) if name not in envspec.ENV] if not problems else []:
         with tempfile.TemporaryDirectory() as folder:
@@ -407,7 +412,12 @@ def _run(case: Case, label: str, command: str, online: bool, timeout_s: float, e
                 shutil.copytree(case.folder / "cache", cache, symlinks=True)
         args = container.run_args(name, tag, work, cache, command, card and card.uuid, online,
                                   claim["needs"].get("ram_mb", 6000), own_cache=unknown and not online)
-        result = execute(args, timeout_s, logs / f"{label}.txt", name=name)
+        started = time.monotonic()
+        try:
+            result = execute(args, timeout_s, logs / f"{label}.txt", name=name)
+        except BaseException:  # The user pressed Esc, or OpenClaw stopped the turn. It says nothing about the paper, but the record shows it.
+            case.log("interrupted", label=label, seconds=round(time.monotonic() - started))
+            raise
         # A run that was cut off may leave half a file behind.
         if unknown and online and not result.problem and not NETWORK.search(result.output[-6000:]):
             if kept := downloads.keep_data(case, work, _new_files(case, work)):

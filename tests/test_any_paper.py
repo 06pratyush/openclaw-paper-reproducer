@@ -393,10 +393,24 @@ class Paper(ToolSetup, unittest.TestCase):
         self.assertTrue(all(part in words for part in done["must_say"]))
 
     def test_the_mode_is_the_users_word_and_not_the_leads(self):
-        for said, passed, mode in (("Reproduce it in step mode", "auto", "step"), ("in AUTO mode please", "step", "auto"),
-                                   ("Reproduce it", "step", "step"), ("not auto, use step", "step", "step")):
-            self.start(mode=passed, said=said)
-            self.assertEqual(Case.current().claim()["mode"], mode, said)
+        for said, passed, before, mode in (("Reproduce it in step mode", "auto", "", "step"), ("in AUTO-mode please", "step", "step", "auto"), ("Reproduce it", "auto", "", "step"),
+                                           ("not in auto mode, in step mode", "step", "auto", "step"), ("use auto", "auto", "", "auto"), ("check 3.07", "step", "auto", "auto"),
+                                           ("", "auto", "step", "auto"), ("Auto-Encoding, in x/auto mode", "step", "", "step")):
+            self.assertEqual(claims.asked_mode(said, passed, before), mode, said)
+
+    def test_after_a_no_the_user_is_asked_what_to_check_and_the_mode_stays(self):
+        self.start(mode="step", said="Reproduce https://github.com/a/toy in auto mode.")
+        self.submit()
+        runs.decide(Case.current(), Case.current().gate("confirm")["hash"], "deny")
+        now = tools.call("brief", {})
+        self.assertEqual(now["must_say"], ["Which result of the paper should I check"])
+        self.assertTrue(now["do"].startswith('Write to the user: "Nothing was run: you turned the suggestion down. Which result of the paper should I check, and which '
+                                             'command prints it?"'), now["do"])
+        self.start(mode="step", said="Check the 79.0 on Pubmed.")
+        self.assertEqual((Case.current().claim()["mode"], Case.current().wanted()), ("auto", "Check the 79.0 on Pubmed."))
+        case = self.start(mode="step", said="continue")["case"]  # The open case goes on.
+        self.assertEqual(case, Case.current().folder.name)
+        self.assertEqual(Case.current().wanted(), "Check the 79.0 on Pubmed.")
 
     def test_the_scout_gets_the_number_that_the_lead_left_out(self):
         said = "Check 81.5 on Cora. The command is: python train.py --dataset cora --epochs 5"
@@ -406,7 +420,7 @@ class Paper(ToolSetup, unittest.TestCase):
         self.assertIn("from the user's message", seen["commands"][0])
         self.assertTrue(all("81.5" in line or "Model" in line for line in seen["results"]), seen["results"])
         self.assertEqual(self.start(wanted="python train.py", said=said)["case"], first["case"])  # Asked twice.
-        self.assertEqual(Case.current().claim()["mode"], "auto")
+        self.assertEqual(Case.current().claim()["mode"], "step")  # Nobody said "auto".
         got = self.submit(value="not found", not_found="there is no number")
         self.assertIn(f"The user asked for this: {said}. There are results to check, such as README.md line 14", got["problems"][0])
         self.assertIn("The user asked for 81.5", self.submit(value="none")["problems"][0])

@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import random
@@ -13,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from repro import case as cases
-from repro import container, downloads, envspec, gpu, guard, imports, notebook, profiles, runs, setup, tools, verdict
+from repro import container, downloads, envspec, gpu, guard, imports, notebook, profiles, runs, setup, tools, verdict, watch
 from repro import report as reports
 from repro.case import Case, changes, check_claim
 
@@ -483,6 +484,11 @@ class Flow(Setup, unittest.TestCase):
             self.assertEqual(runs.propose_environment(case, {"env": bad})["status"], "rejected", bad)
         self.assertEqual(runs.propose_environment(case, {"env": {"DATAPATH": "/work/data"}})["status"], "accepted")
         self.assertIn('ENV DATAPATH="/work/data"', envspec.dockerfile(case.environment()))
+        for change, expected in (({"OMP_NUM_THREADS": "1"}, {"DATAPATH": "/work/data", "OMP_NUM_THREADS": "1"}), ({"DATAPATH": ""}, {"OMP_NUM_THREADS": "1"})):
+            self.assertEqual(runs.propose_environment(case, {"env": change})["status"], "accepted")
+            self.assertEqual(case.environment()["env"], expected)
+        self.assertEqual(runs.propose_environment(case, {"env": {}, "pip": ["numpy"]})["status"], "accepted")
+        self.assertEqual(case.environment()["env"], {"OMP_NUM_THREADS": "1"})
 
     def test_failed_installs_have_their_own_limit(self):
         case = self.open("auto")
@@ -869,7 +875,51 @@ class Repos(Setup, unittest.TestCase):
             runs.fetch(Case.create(claim(commit=self.commit), "auto", self.home))
 
 
+class Watch(ToolSetup, unittest.TestCase):
+    def test_it_shows_the_steps_and_what_goes_on_now(self):
+        case, seen = self.current(), []
+
+        def execute(args, timeout_s, log, name=None):
+            log.write_text("Epoch 1\n\x1b[31mEpoch 2\rEpoch 3 \x1b]0;title\x07\n\n")
+            seen.append(watch.look(case))
+            return container.Result(0, "score 92.60\n")
+
+        self.assertEqual(watch.look(case)[1], "Next: a run of the paper's code")
+        runs.attempt(case, execute)
+        self.assertRegex(seen[0][1], r"^Attempt 1, \d s: Epoch 3 \]0;title$")
+        happened, now = watch.look(case)
+        self.assertEqual((happened[-1], now), ("Attempt 1 ran cleanly", "Next: the check, offline and from a clean checkout"))
+        runs.verify(case, execute)
+        self.assertRegex(seen[1][1], r"^Check run 1, \d s: Epoch 3 \]0;title$")
+        happened, now = watch.look(case)
+        self.assertEqual((happened[-1][:10], now), ("Reproduced", "The reporter is writing the report"))
+
+    def test_new_steps_are_printed_once(self):
+        self.current()
+        out, rounds = io.StringIO(), []
+
+        def sleep(seconds):
+            rounds.append(seconds)
+            if len(rounds) == 3:
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            watch.watch(out, sleep)
+        self.assertEqual(out.getvalue().count(" 1. Environment chosen"), 1)
+        self.assertEqual(out.getvalue().count("Next: a run"), 3)
+
+
 class Publish(Setup, unittest.TestCase):
+    def test_a_run_that_was_cut_off_is_in_the_record(self):
+        case = self.open("auto")
+        with self.assertRaises(SystemExit):
+            runs.attempt(case, mock.Mock(side_effect=SystemExit(143)))
+        self.assertEqual((case.last_attempt(), case.result()), (None, None))  # It says nothing about the paper, so it can be repeated.
+        case.close({"verdict": "failed", "reason": "abandoned: another paper was started before this case finished"})
+        report = (reports.publish(case, self.home / "samples") / "report.md").read_text(encoding="utf-8")
+        self.assertRegex(report, r"Attempt 1 was stopped from outside after \d s, so it counts neither for nor against the paper")
+        self.assertIn("Abandoned: another paper was started", report)
+
     def test_the_record_is_copied_without_the_serial_number_and_never_replaced(self):
         case, samples = self.open("auto"), self.home / "samples"
         with self.assertRaisesRegex(RuntimeError, "verdict and a report"):

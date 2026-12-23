@@ -68,7 +68,7 @@ const describe = (papers: string[]): Record<string, Tool> => ({
       python: { type: "string", enum: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"] },
       pip: list('Every pip package the code needs, such as ["torch", "numpy<2"]'),
       apt: list("Debian system packages, only if the code needs them"),
-      env: { type: "object", additionalProperties: { type: "string" }, description: "Environment variables, only if the code needs them, such as {\"DATA_DIR\": \"/work/data\"}. The repo is at /work" },
+      env: { type: "object", additionalProperties: { type: "string" }, description: "Environment variables, only if the code needs them, such as {\"DATA_DIR\": \"/work/data\"}. The repo is at /work. Those set before stay" },
     },
   },
   submit_edit: {
@@ -145,18 +145,24 @@ export default definePluginEntry({
             properties: allowed ? tool.properties ?? {} : {},
             required: allowed ? tool.required ?? [] : [],
           },
-          async execute(id: string, params: unknown, signal?: AbortSignal) {
-            if (!allowed) return reply({ ...(await harness("brief", {}, signal)), status: "error", problems: [`only the ${only} can do this`] });
-            await answers.get(id); // The approval must be on disk before the harness looks for it.
-            answers.delete(id);
-            // For the lead, this answers only when no run is going on, so there is nothing for it to ask twice.
-            if (name === "status" && agent === "lead") return reply(await harness("brief", { wait: true }, signal));
-            if (name === "start") {
-              const chat = said.get(session);
-              if (chat) chat.used = true;
-              return reply(await harness("start", { ...(params as object), said: chat?.words.join("\n") ?? "" }, signal));
+          async execute(id: string, params: unknown, signal?: AbortSignal, onUpdate?: (partial: ReturnType<typeof reply>) => void) {
+            // OpenClaw takes a tool that is silent for 15 minutes for a stuck one, and stops the turn. One run of a paper may take 30.
+            const alive = setInterval(() => onUpdate?.(reply("still running")), 60_000);
+            try {
+              if (!allowed) return reply({ ...(await harness("brief", {}, signal)), status: "error", problems: [`only the ${only} can do this`] });
+              await answers.get(id); // The approval must be on disk before the harness looks for it.
+              answers.delete(id);
+              // For the lead, this answers only when no run is going on, so there is nothing for it to ask twice.
+              if (name === "status" && agent === "lead") return reply(await harness("brief", { wait: true }, signal));
+              if (name === "start") {
+                const chat = said.get(session);
+                if (chat) chat.used = true;
+                return reply(await harness("start", { ...(params as object), said: chat?.words.join("\n") ?? "" }, signal));
+              }
+              return reply(await harness(name, params, signal));
+            } finally {
+              clearInterval(alive);
             }
-            return reply(await harness(name, params, signal));
           },
         };
       };

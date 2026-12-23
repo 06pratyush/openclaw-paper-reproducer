@@ -289,6 +289,16 @@ def own_words(said: str, wanted: str) -> str:
     return rest if re.search(r"\d|\.(?:py|sh|ipynb)\b", rest) else " ".join(wanted.split())
 
 
+def asked_mode(said: str, passed: str, before: str = "") -> str:
+    """How much the user wants to decide is up to them, and not to the agent that passes it on. If they do not say, a paper keeps the mode it had."""
+    words = said.lower()
+    named = set(re.findall(r"(?<![\w/.-])(step|auto)[\s-]*mode\b", words))
+    if len(named) == 1:
+        return named.pop()
+    # "Not in auto mode, take step mode", or only "auto", as in "auto encoder", is for the agent to understand.
+    return passed if not words or re.search(r"(?<![\w/.-])(step|auto)\b", words) else before or "step"
+
+
 def asked_command(repo: Path, wanted: str) -> str:
     """The command in the user's message, if it runs a file of the repo. The sentence can go on after it."""
     if not (got := RUNS.search(wanted)):

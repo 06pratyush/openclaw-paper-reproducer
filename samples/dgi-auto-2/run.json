@@ -1,0 +1,119 @@
+{
+  "case": "dgi-auto-20261223-061035",
+  "verdict": "reproduced",
+  "reason": "measured 81.79, claimed 82.3. That is 0.51 lower, and up to 1.2 higher or lower is allowed",
+  "measured": "81.7900",
+  "gap": "-0.5100",
+  "values": [
+    "82.0400",
+    "81.5400"
+  ],
+  "claimed": "82.3",
+  "tolerance": "1.2",
+  "claim": {
+    "id": "dgi",
+    "open": true,
+    "repo": "https://github.com/PetarV-/DGI",
+    "commit": "61baf67d7052905c77bdeb28c22926f04e182362",
+    "paper": "https://arxiv.org/abs/1809.10341",
+    "title": "Deep Graph Infomax",
+    "source": "PAPER.txt line 124, under 'Table 2: Summary of results in terms of classification accur', column 'Transductive / Cora': \ud835\udc17,\ud835\udc00 | DGI (ours) | 82.3 \u00b1 0.6% | 71.8 \u00b1 0.7% | 76.8 \u00b1 0.6% |",
+    "command": "python execute.py",
+    "run": "python execute.py",
+    "eval_files": [
+      "execute.py",
+      "layers/__init__.py",
+      "layers/discriminator.py",
+      "layers/gcn.py",
+      "layers/readout.py",
+      "models/__init__.py",
+      "models/dgi.py",
+      "models/logreg.py",
+      "utils/__init__.py",
+      "utils/process.py"
+    ],
+    "metric": {
+      "label": "Average accuracy:",
+      "pattern": "Average\\s+accuracy:[ \\t:=|>~*'\\\"(\\[]*(?:(?:\\w+\\.)?(?:tensor|[aA]rray|float\\d*|int\\d*)\\([(\\[ ]*)?(?<![\\w@.])(\\d+/\\d{3,}(?![\\d.])|-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)(?!\\w)",
+      "pick": "last",
+      "percent": true
+    },
+    "value": "82.3",
+    "tolerance": "1.2",
+    "tolerance_from": "twice the authors' own \u00b10.6",
+    "runs": 2,
+    "deterministic": false,
+    "unseeded": true,
+    "timeout_s": 1800,
+    "needs": {
+      "vram_mib": 5731,
+      "ram_mb": 6232,
+      "cpu_path": true
+    },
+    "command_from": "an agent, because the README has no such line",
+    "mode": "auto"
+  },
+  "environment": {
+    "python": "3.11",
+    "pip": [
+      "torch",
+      "numpy",
+      "scipy",
+      "networkx"
+    ],
+    "torch_index": "cu128"
+  },
+  "patches": [
+    {
+      "path": "utils/process.py",
+      "old": "from scipy.sparse.linalg.eigen.arpack import eigsh",
+      "new": "from scipy.sparse.linalg import eigsh",
+      "action": "allow",
+      "category": "import"
+    }
+  ],
+  "attempts": 2,
+  "attempt_seconds": 43,
+  "gpu": {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "total_mib": 8188,
+    "free_mib": 7956,
+    "driver": "617.14",
+    "compute_cap": 8.9
+  },
+  "host": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "packages": [
+    "cuda-bindings==12.9.7",
+    "cuda-pathfinder==1.6.0",
+    "cuda-toolkit==12.8.1",
+    "filelock==4.6.1",
+    "fsspec==2026.9.0",
+    "Jinja2==3.1.6",
+    "MarkupSafe==3.0.3",
+    "mpmath==1.3.0",
+    "networkx==3.6.1",
+    "numpy==2.4.6",
+    "nvidia-cublas-cu12==12.8.4.1",
+    "nvidia-cuda-cupti-cu12==12.8.90",
+    "nvidia-cuda-nvrtc-cu12==12.8.93",
+    "nvidia-cuda-runtime-cu12==12.8.90",
+    "nvidia-cudnn-cu12==9.19.0.56",
+    "nvidia-cufft-cu12==11.3.3.83",
+    "nvidia-cufile-cu12==1.13.1.3",
+    "nvidia-curand-cu12==10.3.9.90",
+    "nvidia-cusolver-cu12==11.7.3.90",
+    "nvidia-cusparse-cu12==12.5.8.93",
+    "nvidia-cusparselt-cu12==0.7.1",
+    "nvidia-nccl-cu12==2.28.9",
+    "nvidia-nvjitlink-cu12==12.8.93",
+    "nvidia-nvshmem-cu12==3.4.5",
+    "nvidia-nvtx-cu12==12.8.90",
+    "packaging==26.4",
+    "scipy==1.17.1",
+    "sympy==1.14.0",
+    "torch==2.11.0+cu128",
+    "triton==3.6.0",
+    "typing_extensions==4.16.0"
+  ]
+}

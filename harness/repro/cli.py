@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from . import gpu, probe, profiles, report, runs, setup, tools
+from . import gpu, probe, profiles, report, runs, setup, tools, watch
 from .case import Case
 from .ollama import Ollama
 
@@ -24,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("doctor", help="describe this machine")
     commands.add_parser("fit", help="load the best agent model that runs entirely on the GPU")
     commands.add_parser("setup", help="fit, then write the OpenClaw config for this machine")
+    commands.add_parser("watch", help="show what the current case is doing, live, until Ctrl+C")
     check = commands.add_parser("triage", help="decide whether this machine can run a claim")
     start = commands.add_parser("start", help="freeze a claim and open a case")
     for sub in (check, start):
@@ -45,6 +46,12 @@ def main(argv: list[str] | None = None) -> int:
             sub.add_argument("hash")
     args = parser.parse_args(argv)
 
+    if args.name == "watch":
+        try:
+            watch.watch()
+        except KeyboardInterrupt:
+            print()
+            return 0
     if args.name == "doctor":
         result = probe.hardware()
     elif args.name in ("fit", "setup"):

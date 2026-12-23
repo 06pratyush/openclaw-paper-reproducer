@@ -27,7 +27,8 @@ you ── OpenClaw Gateway ── lead ──spawns── scout / reader / fixe
 2. **Scout** picks one result from the README or the paper, the command that gives it, and the words that the code prints
    before the number. The harness checks that all of these really stand there. **You confirm the choice**, in both modes.
 3. **Reader** reads the repo and submits a Python version and package list.
-4. **Attempt.** The harness builds a container and runs the paper's command.
+4. **Attempt.** The harness builds a container and runs the paper's command. For a paper from a link, it also sets a few variables: no Weights & Biases
+   login, no windows for plots, no output held back, and files saved with an old PyTorch may be loaded.
 5. **Fixer** reads the error and submits one fix. Steps 4 and 5 repeat, up to 6 attempts. Installs that fail have a limit of 6 of their own.
 6. **Check.** The harness runs the command again offline, 2 or 3 times, and compares the result with the claim.
 7. **Reporter** explains what happened. The numbers and the verdict come from the harness.
@@ -39,30 +40,43 @@ The five [prepared papers](#prepared-papers) skip step 2, because their claims c
 | `step` | The result to check, and every run. If the paper's code has to be edited, you see the error and every changed line first |
 | `auto` | Only the result to check. An edit that could change the result is refused, and the case ends as failed |
 
+If you name no mode, it is `step`.
+
 ## Any paper
 
-Send a GitHub link, or an arXiv link if the paper names its repo. Both together work too. You can say what to check:
+Send a GitHub link, or an arXiv link if the paper names its repo. Both together work too:
 
-> Reproduce https://github.com/Diego999/pyGAT in step mode. Check the accuracy on Cora.
+> Reproduce https://github.com/PetarV-/DGI in auto mode.
+
+You can also say what to check. A number and a command are the best help, and the scout then sees only these:
+
+> Reproduce https://github.com/chennnM/GCNII in auto mode. Check the 73.4 on Citeseer. The command is:
+> python -u train.py --data citeseer --layer 32 --hidden 256 --lamda 0.6 --dropout 0.7 --test
 
 Before anything runs, you are asked something like this:
 
 ```
-Code: github.com/zfjsail/gae-pytorch
-Run: cd gae && python train.py
-Must give: 91.4, give or take 0.91
-Read from: the last number printed after "Test ROC score:"
-Found in: PAPER.txt line 44, under 'Table 1: Link prediction task in citation networks', column 'Cora / AUC': VGAE | 91.4±0.01 | ...
+Code: github.com/PetarV-/DGI
+Run (not in the README): python execute.py
+Must give: 82.3, give or take 1.2 (twice the authors' own ±0.6)
+Read from: the last number printed after "Average accuracy:"
+Found in: PAPER.txt line 124, under 'Table 2: Summary of results in terms of classification accur', column 'Transductive / Cora': DGI (ours) | 82.3 ± 0.6% | ...
+Paper: Deep Graph Infomax
 ```
 
 **Read it before you allow it.** The scout is a small model, and it can pair a command with the wrong row of a table. The harness
 catches some of these mistakes, not all. If you deny it, you are asked what to check instead.
 
+When it is over, you get one message like this. The harness writes it, so the numbers are the measured ones:
+
+> Reproduced: Simple and Deep Graph Convolutional Networks. The paper's result was confirmed: its code gives the claimed number, within the allowed gap.
+> Measured 85.4, claimed 85.5. That is 0.1 lower, and up to 0.86 higher or lower is allowed. The paper's code was not changed. The full report is in …
+
 It can work when
 
 - the code is Python, public on GitHub, and prints its result as a number
 - the README or the paper reports that number
-- one run takes less than 30 minutes on your GPU
+- one run takes less than 30 minutes on your GPU. The check then needs two more runs like it
 - the data is in the repo, or the code downloads it by itself
 
 It cannot log in anywhere, accept a licence for a dataset, fetch Git submodules, or use more than one GPU. Many papers need one of
@@ -110,6 +124,23 @@ appear in the chat. **Deny** is preselected: press ↑ and Enter to allow. A que
 case, and is never taken as a yes. Type `/new` before the next paper, because a long chat confuses a small model.
 
 Esc stops what is running, and `/exit` closes the chat and OpenClaw. Send the same message again to go on with the case.
+
+While a paper's code runs, the chat only says "running", for up to 30 minutes and then again for the check. To see each step as it happens,
+and what the code prints, open a second terminal:
+
+```bash
+bash openclaw/run.sh watch
+```
+
+```
+hgcn-auto-20261223-062449
+ 1. Claim found: 93.79, in README.md line 160, under 'Link prediction': Cora (Test ROC-AUC=93.79):
+ 2. A person approved: Is this the right claim to check?
+ 3. Environment chosen: Python 3.11 with numpy<1.24, scikit-learn, torch, torchvision, networkx<3, scipy
+ 4. Attempt 1 failed: KeyError: 'DATAPATH'
+ 5. Environment changed: DATAPATH=/work/data
+Attempt 2, 26 s: INFO:root:Epoch: 0505 lr: 0.01 train_loss: 0.3358 train_roc: 0.9948 train_ap: 0.9932 time: 0.0431s
+```
 
 For a prepared paper, auto mode asks nothing, so it also works in a script while `bash openclaw/run.sh gateway run` runs in another
 terminal:
@@ -164,7 +195,21 @@ not from an agent.
 
 ## Results
 
-Every official run in auto mode, on an 8 GB laptop GPU with `qwen3.5:4b`:
+Every official run, on an 8 GB laptop GPU with `qwen3.5:4b`.
+
+**Papers that came as a link.** The first runs showed faults in the harness. After those were fixed, all four papers were run once more:
+
+| Paper | First run | Second run, on improved code | Claimed |
+| --- | --- | --- | --- |
+| `dgi` | Failed: the harness could not read the printed number | Reproduced: 81.79 | 82.3 ±1.2 |
+| `gcnii` | Reproduced: 85.0, after a wrong suggestion was denied | Reproduced: 85.4 | 85.5 ±0.86 |
+| `hgcn` | Reproduced: 93.98 | Reproduced: 93.985 | 93.79 ±0.938 |
+| `tcn` | Not attempted: no result to check was found | No result: OpenClaw stopped the long run, a fault of this project's plugin | 3.07 ±0.031 |
+
+The harness had been developed on `hgcn`, and was changed because of the other three before their second run. So the second runs show that those faults are
+gone, and little about papers that nobody has tried. In all of them Claude, and not a person, answered the claim question.
+
+**Prepared papers**, in auto mode:
 
 | Paper | Verdict | Measured | Claimed |
 | --- | --- | --- | --- |

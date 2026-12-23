@@ -1,0 +1,11 @@
+{"time": "2026-12-23T06:15:12+0000", "event": "triage", "status": "run", "device": "cuda", "reasons": []}
+{"time": "2026-12-23T06:15:30+0000", "event": "claim proposed", "command": "python -u train.py --data cora --layer 64 --test", "value": "85.5", "tolerance": "0.86", "source": "README.md line 24, under 'Results', column 'Metric': | Cora       | 64 | 85.5  | Cham | 8  | 62.48 |", "label": "Test ... acc.:"}
+{"time": "2026-12-23T06:15:45+0000", "event": "decision", "title": "Is this the right claim to check?", "text": "Code: github.com/chennnM/GCNII\nRun (not in the README): python -u train.py --data cora --layer 64 --test\nMust give: 85.5, give or take 0.86\nRead from: the last number printed after \"Test ... acc.:\"\nFound in: README.md line 24, under 'Results', column 'Metric': | Cora       | 64 | 85.5  | Cham | 8  | 62.48 |\nPaper: Simple and Deep Graph Convolutional Networks", "decision": "allow", "hash": "e324893fd067848cd473f262f4b2eb425fcbf88bee2cd1116dfb2ccbeead0528", "edit": null}
+{"time": "2026-12-23T06:15:45+0000", "event": "claim frozen", "value": "85.5", "command": "python -u train.py --data cora --layer 64 --test"}
+{"time": "2026-12-23T06:15:59+0000", "event": "environment", "spec": {"pip": ["numpy", "scipy", "torch", "networkx", "scikit-learn"], "python": "3.11", "torch_index": "cu128"}}
+{"time": "2026-12-23T06:16:26+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": ["qwen3.5:4b"]}
+{"time": "2026-12-23T06:18:37+0000", "event": "data kept", "folders": ["pretrained/"]}
+{"time": "2026-12-23T06:18:42+0000", "event": "attempt", "number": 1, "code": 0, "problem": "", "seconds": 140}
+{"time": "2026-12-23T06:18:55+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": ["qwen3.5:4b"]}
+{"time": "2026-12-23T06:21:10+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": []}
+{"time": "2026-12-23T06:23:24+0000", "event": "verdict", "verdict": "reproduced", "reason": "measured 85.4, claimed 85.5. That is 0.1 lower, and up to 0.86 higher or lower is allowed"}

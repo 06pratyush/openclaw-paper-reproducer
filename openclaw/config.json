@@ -62,7 +62,7 @@
     "defaults": {
       "skipBootstrap": true,
       "skills": [],
-      "timeoutSeconds": 7200,
+      "timeoutSeconds": 14400,
       "subagents": {
         "maxConcurrent": 1,
         "maxSpawnDepth": 1,

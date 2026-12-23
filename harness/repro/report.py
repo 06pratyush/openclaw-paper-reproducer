@@ -29,7 +29,7 @@ def sentence(text: str) -> str:
     return text[:1].upper() + text[1:] + "." * (not text.endswith((".", "?", "!")))
 
 
-def _time(seconds: int) -> str:
+def duration(seconds: int) -> str:
     return f"{seconds} s" if seconds < 120 else f"{seconds // 60} min"
 
 
@@ -94,7 +94,7 @@ def _change(before: dict, now: dict) -> str:
     return ", ".join(sorted(said)) or "same packages, other settings"
 
 
-def steps(case: Case) -> list[str]:
+def steps(case: Case, with_verdict: bool = False) -> list[str]:
     """What happened, in order, from the log alone."""
     said, environment = [], {}
     for event in case.events():
@@ -115,6 +115,11 @@ def steps(case: Case) -> list[str]:
                 continue
             outcome = {"allow": "applied", "gate": "proposed", "refuse": "rejected"}[event["action"]]
             said.append(f"Edit to {event['path']} {outcome}: {event['reason']}")
+        elif kind == "interrupted":
+            run = event["label"].replace("attempt-", "Attempt ").replace("verify-", "Check run ")
+            said.append(f"{run} was stopped from outside after {duration(event['seconds'])}, so it counts neither for nor against the paper")
+        elif kind == "verdict" and with_verdict:
+            said.append(f"{VERDICTS[event['verdict']]}. {sentence(event['reason'])}")
         elif kind == "nothing submitted":
             said.append(f"The {event['agent']} agent stopped without submitting anything")
         elif kind == "decision":
@@ -133,7 +138,7 @@ def facts(result: dict) -> str:
     if "measured" in result:
         rows += [("Measured", f"{shown(result['measured'], claim)}, {apart(result['gap'], claim)}{' than claimed' if float(result['gap']) else ' as claimed'}"),
                  ("Offline runs", ", ".join(result["values"]))]
-    rows += [("Attempts before the check", f"{result['attempts']}, {_time(result['attempt_seconds'])}"),
+    rows += [("Attempts before the check", f"{result['attempts']}, {duration(result['attempt_seconds'])}"),
              ("Mode", claim["mode"])]
     if environment:
         installed = {name(p): p for p in result.get("packages", [])}
@@ -159,13 +164,15 @@ def facts(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _facts_and_steps(case: Case) -> str:
+    happened = steps(case)
+    return facts(case.result()) + ("\n\n## Steps\n\n" + "\n".join(f"{n}. {step}" for n, step in enumerate(happened, 1)) if happened else "")
+
+
 def write(case: Case, text: str) -> dict:
-    result = case.result()
-    if result is None:
+    if case.result() is None:
         raise RuntimeError("there is no verdict to report yet")
-    table = facts(result)
-    if happened := steps(case):
-        table += "\n\n## Steps\n\n" + "\n".join(f"{n}. {step}" for n, step in enumerate(happened, 1))
+    table = _facts_and_steps(case)
     # Without times and hashes, which would make almost any number look known.
     history = json.dumps([{k: v for k, v in event.items() if k not in ("time", "hash")} for event in case.events()])
     def same(number: str):  # 84.0 is 84.000, but 1.10 is not version 1.1.0.
@@ -194,9 +201,10 @@ def _without_claim(case: Case) -> str:
 def publish(case: Case, samples: Path) -> Path:
     """Copy the record of a finished case. A second run gets a number and stands next to the first, so a bad one cannot be swapped."""
     result, written = case.result(), case.notes / "report.md"
-    if result is None or (case.is_frozen() and not written.exists()):
+    dropped = result is not None and result["reason"].startswith("abandoned")  # Then no agent is asked for a report.
+    if result is None or (case.is_frozen() and not written.exists() and not dropped):
         raise RuntimeError("only a case with a verdict and a report can be published")
-    text = written.read_text(encoding="utf-8") if written.exists() else _without_claim(case)
+    text = written.read_text(encoding="utf-8") if written.exists() else _facts_and_steps(case) + "\n" if case.is_frozen() else _without_claim(case)
     base = f"{result['claim']['id']}-{result['claim']['mode']}"
     for target in (samples / (base if n == 1 else f"{base}-{n}") for n in itertools.count(1)):
         if not target.exists():

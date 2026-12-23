@@ -48,7 +48,8 @@ UNASKED = ("Do not call any tool now. Tell the user: the approval question could
            "in the OpenClaw dashboard or with openclaw/run.sh chat, keep it open, and write: continue")
 # OpenClaw does not send an agent on that has used a plugin's tools, so the reminder has to be the last thing that it reads.
 SUBMIT = "Now call repro_submit_claim. Do not describe your choice in a reply first: nobody reads it, and a reply ends your work."
-ASK_USER = ('Write to the user: "Nothing was run: {reason}. Which result of the paper should I check, and which command prints it?" When they '
+ASK = "Which result of the paper should I check"
+ASK_USER = ('Write to the user: "Nothing was run: {reason}. ' + ASK + ', and which command prints it?" When they '
             "answer, call repro_start with `paper` {repo}, `mode` {mode}, and their answer in `wanted`.")
 SURPRISES = ("Nobody has tried this paper here before. A run stops after 30 minutes, when the GPU's memory is too small, or when the disk is "
              "nearly full")
@@ -121,11 +122,9 @@ def open_draft(source: str, mode: str, wanted: str) -> tuple[Case, list[str]]:
 def start(paper: str, mode: str, wanted: str = "", said: str = "") -> dict:
     """`paper` is a name from demos/, or a link to any paper's code on GitHub or to the paper on arXiv.
 
-    `said` is what the user wrote since the last case, straight from OpenClaw. `mode` and `wanted` are what the lead made of it.
+    `said` is what the user wrote since the last case, straight from OpenClaw. `mode` and `wanted` are what the lead made of that.
     """
     wanted = claims.own_words(said, wanted)
-    if len(named := set(re.findall(r"\b(step|auto)\b", said.lower()))) == 1:
-        mode = named.pop()  # How much the user wants to decide is not up to a model.
     known = {p.stem for p in DEMOS.glob("*.json")}
     demo = paper.strip().lower()
     link = None if demo in known else claims.link(paper) or paper.strip()
@@ -133,16 +132,15 @@ def start(paper: str, mode: str, wanted: str = "", said: str = "") -> dict:
         previous = Case.current()
     except RuntimeError:
         previous = None
-    if previous and not previous.result():
-        claim = previous.claim()
-        if link:
-            number = claims.ARXIV.search(paper)
-            same = link == claim["repo"] or (number is not None and number[1] in claim["paper"])
-            same = same and wanted[:300] in ("", previous.wanted())
-        else:
-            same = claim["id"] == demo and not claim.get("open")
-        if same and claim["mode"] == mode:
-            return brief()  # Asked twice, or picked up again after a crash.
+    same, claim = False, previous.claim() if previous else {}
+    if previous and link:
+        number = claims.ARXIV.search(paper)
+        same = link == claim["repo"] or (number is not None and number[1] in claim["paper"])
+    elif previous:
+        same = claim["id"] == demo and not claim.get("open")
+    mode = claims.asked_mode(said, mode, claim["mode"] if same else "")
+    if same and not previous.result() and claim["mode"] == mode and (not link or wanted[:300] in ("", previous.wanted())):
+        return brief()  # Asked twice, or picked up again after a crash.
     if link:
         try:
             case, reasons = open_draft(paper, mode, wanted)
@@ -159,7 +157,7 @@ def start(paper: str, mode: str, wanted: str = "", said: str = "") -> dict:
     return {**brief(), **({"tell_the_user": reasons} if reasons else {})}
 
 
-def _next(case: Case) -> str:
+def next_step(case: Case) -> str:
     """The one step that makes sense now. A small model follows this better than a flow chart."""
     last = case.last_attempt()
     if case.result():
@@ -209,7 +207,7 @@ def brief(wait: bool = False) -> dict:
     case = Case.current()
     if wait:
         case.wait()
-    claim, last, step = case.claim(), case.last_attempt(), _next(case)
+    claim, last, step = case.claim(), case.last_attempt(), next_step(case)
     found = {"case": case.folder.name, **_about(claim), "attempts": last["number"] if last else 0, "next": step, "do": STEPS[step]}
     if step in ("confirm", "attempt", "verify") and case.was_unasked():
         found["do"] = UNASKED
@@ -224,8 +222,11 @@ def brief(wait: bool = False) -> dict:
             # The plugin looks for these in what the lead then tells the user.
             found["must_say"] = [report.VERDICTS[case.result()["verdict"]]] + ([shown(case.result()["measured"], claim)] if "measured" in case.result() else [])
         else:
-            ask = ASK_USER.format(reason=case.result()["reason"], repo=claim["repo"], mode=claim["mode"])
-            found["do"] = ask if case.result().get("ask") else "Tell the user the `reason`. Then stop."
+            found["do"] = "Tell the user the `reason`. Then stop."
+            if case.result().get("ask"):
+                # After a "no", a lead asked whether to go on with the very number that had been turned down.
+                why = "you turned the suggestion down" if (why := case.result()["reason"]).startswith("a person said no") else why
+                found |= {"do": ASK_USER.format(reason=why, repo=claim["repo"], mode=claim["mode"]), "must_say": [ASK]}
     return found
 
 
@@ -252,7 +253,7 @@ def _choices(case: Case) -> dict:
 
 
 def _reminder(case: Case) -> dict:
-    return {"then": SUBMIT} if _next(case) == "scout" else {}
+    return {"then": SUBMIT} if next_step(case) == "scout" else {}
 
 
 def _in_package(name: str) -> str:
@@ -263,7 +264,7 @@ def _in_package(name: str) -> str:
 def status() -> dict:
     case = Case.current()
     claim, last, result = case.claim(), case.last_attempt(), case.result()
-    step = _next(case)
+    step = next_step(case)
     if not case.is_frozen():
         return {"do": WORK.get(step, STOP), "case": case.folder.name, **_about(claim), **(_choices(case) if step == "scout" else {})}
     found = {"do": WORK.get(step, STOP), "case": case.folder.name, **_about(claim), "command": claims.run_line(claim),
@@ -353,7 +354,7 @@ def submit_claim(command: str = "", value: str = "", quote: str = "", label: str
     case = Case.current()
     if not_found and not re.search(r"\d", value):
         # Asked once more, because a small model gives up early.
-        if _next(case) == "scout" and case.first_time("nothing found", [case.folder.name]) and (listed := _choices(case))["results"]:
+        if next_step(case) == "scout" and case.first_time("nothing found", [case.folder.name]) and (listed := _choices(case))["results"]:
             asked = f"The user asked for this: {case.wanted()}. " if case.wanted() else ""
             line = next(line for line in listed["results"] if not line.startswith("Section "))
             return {"status": "rejected", "problems": [f"{asked}There are results to check, such as {line}"], "commands": listed["commands"][:8],
@@ -404,7 +405,7 @@ def submit_report(text: str) -> dict:
 def ended(agent: str, outcome: str = "ok") -> dict:
     """An agent has stopped. If its step is still open, it has submitted nothing that counts."""
     case = Case.current()
-    return runs.gave_up(case, agent, outcome) if {"report": "reporter"}.get(step := _next(case), step) == agent else {"status": "done"}
+    return runs.gave_up(case, agent, outcome) if {"report": "reporter"}.get(step := next_step(case), step) == agent else {"status": "done"}
 
 
 def gate(action: str) -> dict | None:

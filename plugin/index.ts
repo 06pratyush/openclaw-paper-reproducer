@@ -202,8 +202,8 @@ export default definePluginEntry({
       await harness("ended", { agent: event.targetSessionKey.split(":")[1], outcome });
     });
 
-    // In Telegram, OpenClaw offers NO_REPLY to an agent that has nothing to say. It sends nothing, so a small model that
-    // picks it leaves the user without an answer, or without the verdict.
+    // OpenClaw offers NO_REPLY to an agent that has nothing to say, also when another agent comes back. It sends nothing, so a
+    // small model that picks it leaves the user without an answer, or without the verdict.
     const lastWords = (messages: unknown[] = []) => {
       const last = (messages as { role?: string; content?: unknown }[]).findLast((m) => m?.role === "assistant");
       const parts = Array.isArray(last?.content) ? last.content : [{ type: "text", text: last?.content }];
@@ -223,8 +223,8 @@ export default definePluginEntry({
       if (onCase && !silent && told !== step.key) return { text: `What you told the user is not exact. ${step.do}`, key: `exact ${step.key}` };
       if (!silent || reminded) return; // A second silence is taken as meant.
       const text = onCase
-        ? `The user got no answer, because NO_REPLY sends nothing. ${step.do}`
-        : "The user got no answer, because NO_REPLY sends nothing. If their last message asks for a paper, call repro_start now. " +
+        ? `NO_REPLY sends nothing. ${step.do}`
+        : "NO_REPLY sends nothing, so the user got no answer. If their last message asks for a paper, call repro_start now. " +
           "If a case has its verdict, tell them the verdict. Otherwise, answer them.";
       return { text, key: `silent ${runId ?? Date.now()}` };
     };
@@ -255,7 +255,9 @@ export default definePluginEntry({
       reminded = words.toUpperCase() === "NO_REPLY";
       if (!missed) return;
       onCase = false; // The next call for the case sets it again.
-      const receipt = api.runtime.system.enqueueSessionEvent(missed.text, { ...session, expectedTarget, idempotencyKey: missed.key });
+      // The chat shows this as if the user had typed it, so it says what it is. OpenClaw could hide it, but only with the answer to it.
+      const note = `Automatic note to the lead agent. ${missed.text}`;
+      const receipt = api.runtime.system.enqueueSessionEvent(note, { ...session, expectedTarget, idempotencyKey: missed.key });
       const failed = (err: unknown) => api.logger.warn(`could not send the lead on: ${err}`);
       receipt.settled.catch(failed);
       const accepted = await receipt.accepted;

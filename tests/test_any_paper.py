@@ -274,6 +274,43 @@ class Lists(unittest.TestCase):
         self.assertIsNone(claims.doubt(places, n, "96.4", "python train.py --dataset pubmed", "Test ROC score:", {}))
         self.assertIn("about cora", claims.doubt(places, n, "96.4", "python train.py --dataset Cora", "Test ROC score:", {}) or "")
 
+    def test_the_kind_of_score_is_read_from_the_whole_caption(self):
+        """GRACE: the caption was cut right before "accuracy", so nobody was warned that F1Ma is not the paper's number."""
+        caption = "Table 5: The performance of model variants along with the original Toy model in the ablation study in terms of accuracy of node classification."
+        text = f"{caption}\nMethod | Cora |\nToy | 83.2\u00b10.5 |\nEnd.\n"
+        (self.repo / "train.py").write_text("scores = {'F1Mi': micro, 'F1Ma': macro}\nfor key in scores:\n    print(f'{key}={mean:.4f}+-{std:.4f}', end='')\n")
+
+        def build(label, paper=text):
+            return claims.build(KNOWN, self.repo, paper, {}, "python train.py", "83.2", "Toy | 83.2\u00b10.5 |", label)
+
+        self.assertEqual(build("F1Ma=")[0]["doubt"], "the authors' number is accuracy, but 'F1Ma=' is macro F1. The label for accuracy is 'F1Mi='")
+        self.assertIsNone(build("F1Mi=")[0]["doubt"])
+        self.assertIn("The label is probably 'F1Mi='", build("Toy")[1][0])
+        self.assertIn("in terms of accuracy", claims.paper_results(text, "Toy")[0])
+        both = text.replace("in terms of accuracy of", "in terms of micro-averaged F1 and accuracy of")
+        self.assertIn("is macro F1", build("F1Ma=", both)[0]["doubt"])
+
+    def test_the_kinds_of_f1_are_told_apart(self):
+        macro, micro = {"macro F1"}, {"micro F1", "accuracy"}
+        for said, kinds in (("Macro-F1", macro), ("macro avg f1-score", macro), ("test_f1_macro", macro), ("F1 (macro)", macro), ("macro-averaged F-measure", macro), ("F1Mi=", micro),
+                            ("micro-averaged F1", micro), ("Micro-F1 and Macro-F1", macro | micro), ("micro- and macro-F1", macro | micro | {"F1"}), ("f1_mark", {"F1"}), ("F1", {"F1"}),
+                            ("top-5 accuracy", {"top-5"}), ("mAP", {"mAP"})):
+            self.assertEqual(claims._families(said), kinds, said)
+
+        def doubt(caption, label, printed=("F1Mi=", "F1Ma=")):
+            head = f"Table 1: {caption} on Cora"
+            places = [(claims.PAPER, 1, "", head), (claims.PAPER, 2, head, "Method | Cora |"), (claims.PAPER, 3, head, "Ours | 83.2 |")]
+            return claims.doubt(places, 2, "83.2", "python train.py --dataset cora", label, {}, list(printed))
+
+        # Many papers and scripts only say "F1", so that fits both kinds.
+        for caption, label in (("F1", "F1Ma="), ("F1", "F1Mi="), ("F1", "macro avg f1:"), ("Macro-F1", "F1:"), ("Micro-F1", "F1:"), ("Macro-F1", "F1Ma="), ("Micro-F1", "F1Mi="),
+                               ("Accuracy", "F1Mi="), ("Micro-F1", "Accuracy:"), ("Accuracy and F1", "F1Ma="), ("Micro- and macro-F1", "F1Mi=")):
+            self.assertIsNone(doubt(caption, label), (caption, label))
+        for caption, label, fits in (("Accuracy", "F1Ma=", "F1Mi="), ("Macro-F1", "F1Mi=", "F1Ma="), ("Micro-F1", "F1Ma=", "F1Mi=")):
+            self.assertTrue(doubt(caption, label).endswith(f"is {fits!r}"), (caption, label))
+        self.assertIn("The label for accuracy is 'acc:'", doubt("Accuracy", "F1:", ["F1:", "val acc:", "acc:"]))
+        self.assertIn("The label for macro F1 is 'macro f1:'", doubt("Macro-F1", "acc:", ["acc:", "F1:", "macro f1:"]))
+
     def test_a_number_from_another_experiment_is_doubted(self):
         table = ("## CIFAR-10 Results\n| network | dropout | acc |\n|---|---|---|\n| wrn 28x10 | 0.3 | 96.2 |\n| wrn 28x20 | 0.3 | 96.5 |\n"
                  "## CIFAR-100 Results\n| network | dropout | Top1 acc | Top5 acc |\n|---|---|---|---|\n| wrn 28x10 | 0.3 | 81.4 | 95.6 |\n")
@@ -287,7 +324,7 @@ class Lists(unittest.TestCase):
         self.assertIn("does not have 20", doubt("96.5"))
         self.assertIn("section 'CIFAR-100 Results'", doubt("81.4"))
         self.assertIsNone(doubt("96.2", label="F1Mi="))  # Micro F1 is the accuracy if each item has one label.
-        self.assertIn("is F1", doubt("96.2", label="F1Ma="))
+        self.assertEqual(doubt("96.2", label="F1Ma="), "the authors' number is accuracy, but 'F1Ma=' is macro F1")
         self.assertIsNone(doubt("81.4", command.replace("cifar10", "cifar100")))
         self.assertIn("top-5", doubt("95.6", command.replace("cifar10", "cifar100")))
 
@@ -488,7 +525,8 @@ class Paper(ToolSetup, unittest.TestCase):
         words = ("Reproduced: Toy Networks. The paper's result was confirmed: its code gives the claimed number, within the allowed gap. Measured 81.9, claimed 81.5. "
                  "That is 0.4 higher, and up to 0.82 higher or lower is allowed. The paper's code was not changed. The full report is in "
                  f"{case.notes / 'report.md'}. For another paper, type /new first.")
-        self.assertEqual((done["do"], done["must_say"]), (f'Reply to the user with exactly these words, and nothing else: "{words}"', ["Reproduced", "81.9"]))
+        self.assertEqual((done["do"], done["must_say"]), (f'{tools.WAITS}Reply to the user with exactly these words, and nothing else: "{words}"', ["Reproduced", "81.9"]))
+        self.assertEqual(list(done)[-1], "do")  # A small model does what it has read last.
         self.assertIn(words, saved["do"])  # The lead hears the reporter's reply first.
         self.assertTrue(all(part in words for part in done["must_say"]))
 
@@ -504,7 +542,7 @@ class Paper(ToolSetup, unittest.TestCase):
         runs.decide(Case.current(), Case.current().gate("confirm")["hash"], "deny")
         now = tools.call("brief", {})
         self.assertEqual(now["must_say"], ["Which result of the paper should I check"])
-        self.assertTrue(now["do"].startswith('Write to the user: "Nothing was run: you turned the suggestion down. Which result of the paper should I check, and which '
+        self.assertTrue(now["do"].startswith(f'{tools.WAITS}Write to the user: "Nothing was run: you turned the suggestion down. Which result of the paper should I check, and which '
                                              'command prints it?"'), now["do"])
         self.start(mode="step", said="Check the 79.0 on Pubmed.")
         self.assertEqual((Case.current().claim()["mode"], Case.current().wanted()), ("auto", "Check the 79.0 on Pubmed."))

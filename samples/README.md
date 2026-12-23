@@ -104,7 +104,7 @@ read its code: [GRACE](https://github.com/CRIPAC-DIG/GRACE), four times. The cod
   wrong anyway, and the second was right. After the first failure, the lead opened the paper again by itself, which hid the verdict from the user. The harness does not allow that any more.
 - **Twice in step mode:** in the first one, the agents asked twice for a version that was installed already, and suggested an edit that would have dropped a step of the data preparation.
   Claude said no. Since then, the harness shows the fixer what the installed function takes, and sends an edit back if it drops an argument. In the second one, the right edit came
-  up for approval. Claude stopped there, because that decision belongs to a person. So nobody has taken this paper through the harness to the end yet.
+  up for approval. Claude stopped there, because that decision belongs to a person.
 - By hand, in the same container and with that one line changed, the code gave 83.5, 83.4, and offline 83.9 and 83.9.
 
 ### GRACE, run by the author
@@ -114,10 +114,16 @@ After those tests the author ran GRACE from a clean clone, with `Reproduce https
 | Case | Commit | Verdict | Measured | Claimed | Attempts | Start to verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | [`grace`, step mode](grace-step/report.md) | `deaeb42` | Not attempted | none | 83.2 | 0 | 83 s |
+| [`grace`, step mode, again](grace-step-2/report.md) | `dd954d6` | Reproduced, but [the wrong score was compared](grace-step-2/NOTE.md) | 82.9 | 83.2 | 2 | 1215 s, mostly waiting for an answer |
 
 - **First run.** The scout quoted the right line of the paper, with the right command and label. But it wrote the number as 0.832, the way the code prints it, and not as 83.2. The harness
   answered that no line has that number, the scout sent the same eight times, and the case ended before any question. That is a fault of the harness. Since then, it takes such a number as
   the paper writes it, and if a number is not in the quoted line at all, it says which ones are.
+- **Second run.** The code crashed as expected. The first edit that the fixer suggested would have dropped a step of the data preparation, and the harness sent it back. The second one was
+  right, `transform=T.NormalizeFeatures()`, and the author allowed it. Both offline runs came close to the paper's number, but it was compared with the wrong score. The paper gives an accuracy,
+  which this code prints as `F1Mi`. The scout chose `F1Ma`, and the author allowed that as well. With `F1Mi`, the same two runs give 84.08, which is within the allowed gap too.
+- **What changed because of it.** The harness had kept only the first 110 characters of the table's caption, which end right before "of accuracy", so it did not warn. Now it reads the whole
+  caption, and sends such a choice back with the label that fits. Replayed from the same moment, the scout then sent the right label in 25 of 25 tries.
 
 ## Prepared papers
 

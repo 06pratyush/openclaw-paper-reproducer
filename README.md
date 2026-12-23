@@ -67,8 +67,9 @@ Paper: Deep Graph Infomax
 ```
 
 **Read it before you allow it.** The scout is a small model, and it can pair a command with the wrong row of a table. The harness
-catches some of these mistakes, not all. If the scout insists on a claim that the harness does not trust, a line that starts with `Doubtful` says why. Check too that the
-command trains for as long as the paper did: some examples stop after one epoch. If you deny it, you are asked what to check instead.
+catches some of these mistakes, not all. If the scout insists on a claim that the harness does not trust, a line that starts with `Doubtful` says why. Check too that
+the paper's number and the words before the printed one mean the same kind of score, because accuracy is not macro F1. And check that the command trains for as long as the paper did: some
+examples stop after one epoch. If you deny it, you are asked what to check instead.
 
 When it is over, you get a message like this. The harness drafts it. If the verdict or the measured number is missing from what the agent tells you, the plugin sends it back:
 
@@ -228,8 +229,11 @@ one try. The scout's own suggestion was wrong twice and missing once, so each ti
 
 After these, `tcn` was run once more, because its second run had been cut off. It did not match: a loss of 2.97, claimed 3.07 ±0.031. That is better than the paper, and still a miss.
 
-In all runs of papers from a link Claude, and not a person, answered the claim question. The harness was changed again after them, because of what they showed.
-How it did on one more paper, GRACE, is told [here](samples/README.md#grace-run-by-the-author): in tests, and in a run that ended because the scout wrote 0.832 for the paper's 83.2.
+In all these runs of papers from a link Claude, and not a person, answered the claim question. The harness was changed again after them, because of what they showed.
+
+**One more paper, run by the author.** [GRACE](samples/README.md#grace-run-by-the-author) took two runs in step mode. The first ended early, because the scout wrote 0.832 for the paper's 83.2.
+The second ended as reproduced, but it had compared the paper's accuracy with macro F1. The right score of the same two offline runs is 84.08, claimed 83.2 ±1.0, so it is within the gap as
+well. The harness did not catch either mistake then, and does now.
 
 **Prepared papers**, in auto mode unless it says step mode:
 

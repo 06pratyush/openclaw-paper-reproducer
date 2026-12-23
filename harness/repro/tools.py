@@ -20,6 +20,9 @@ from .verdict import shown
 DEMOS = Path(__file__).resolve().parents[2] / "demos"
 # What the lead does for each step, word for word. A small model follows this far better than a table in its prompt.
 _SPAWN = 'Call sessions_spawn with agentId "{}" and task "{}" Then call sessions_yield.'
+# When an agent comes back, OpenClaw offers the lead NO_REPLY, which sends nothing. Asked again and again after one real run, the
+# lead took that offer in 12 of 24 tries. With these words, and with `do` as the last thing that it reads, in none of 30.
+WAITS = "The user has not seen this yet and is waiting for it. "
 STEPS = {
     "scout": _SPAWN.format("scout", "Submit one result of this paper to check."),
     "confirm": "Call repro_confirm. It asks the user whether this is the right result to check.",
@@ -28,7 +31,7 @@ STEPS = {
     "report": "The check is over, but the user has to wait for the report. Do not write to them yet. " + _SPAWN.format("reporter", "Write the report."),
     "attempt": "Call repro_attempt.",
     "verify": "The code ran, but no result is confirmed yet, so do not tell the user one. Call repro_verify.",
-    "done": 'Reply to the user with exactly these words, and nothing else: "{}"',
+    "done": WAITS + 'Reply to the user with exactly these words, and nothing else: "{}"',
 }
 # After a "no", OpenClaw tells the lead that this is final. It then wants to ask the user what to do, and the case stands still.
 TURNED_DOWN = "The user does not want that edit, so the fixer has to find another one. Do not ask the user about it. "
@@ -49,7 +52,7 @@ UNASKED = ("Do not call any tool now. Tell the user: the approval question could
 # OpenClaw does not send an agent on that has used a plugin's tools, so the reminder has to be the last thing that it reads.
 SUBMIT = "Now call repro_submit_claim. Do not describe your choice in a reply first: nobody reads it, and a reply ends your work."
 ASK = "Which result of the paper should I check"
-ASK_USER = ('Write to the user: "Nothing was run: {reason}. ' + ASK + ', and which command prints it?" When they '
+ASK_USER = (WAITS + 'Write to the user: "Nothing was run: {reason}. ' + ASK + ', and which command prints it?" When they '
             "answer, call repro_start with `paper` {repo}, `mode` {mode}, and their answer in `wanted`.")
 SURPRISES = (f"Nobody has tried this paper here before. A run stops after {claims.RUN_SECONDS // 60} minutes, when the GPU's memory is too small, or "
              "when the disk is nearly full")
@@ -228,12 +231,12 @@ def brief(wait: bool = False) -> dict:
             why = shown(result["measured"], claim) if "measured" in result else result["reason"].replace('"', "'")[:40]
             found["must_say"] = [report.VERDICTS[result["verdict"]], why]
         else:
-            found["do"] = "Tell the user the `reason`. Then stop."
+            found["do"] = WAITS + "Tell the user the `reason`. Then stop."
             if case.result().get("ask"):
                 # After a "no", a lead asked whether to go on with the very number that had been turned down.
                 why = "you turned the suggestion down" if (why := case.result()["reason"]).startswith("a person said no") else why
                 found |= {"do": ASK_USER.format(reason=why, repo=claim["repo"], mode=claim["mode"]), "must_say": [ASK]}
-    return found
+    return {**{name: value for name, value in found.items() if name != "do"}, "do": found["do"]}
 
 
 def _imports(case: Case) -> list[str]:

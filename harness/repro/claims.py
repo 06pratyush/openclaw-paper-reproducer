@@ -394,6 +394,7 @@ def paper_results(text: str, method: str = "") -> list[str]:
     """The rows that a paper gives for its own method, table by table, and sentences with a result."""
     lines, found, spoken = _paper_lines(text), [], []
     mine = r"\bours?\b|\bthis (work|paper)\b|\bproposed\b" + (rf"|\b{re.escape(method)}\b" if len(method) > 2 else "")
+    whole = {line[:len(heading)]: line for heading in {heading for *_, heading, _ in lines if heading} for *_, line in lines if line.startswith(heading)}
     for caption in dict.fromkeys(heading for *_, heading, line in lines if heading and "|" in line and not re.search(r"parameters?\b|settings|statistics", heading, re.I)):
         rows = [(number, line) for _, number, heading, line in lines if heading == caption and "|" in line]
         scored = [row for row in rows if re.search(r"\d\.\d|\d\s*%", row[1])]
@@ -401,7 +402,7 @@ def paper_results(text: str, method: str = "") -> list[str]:
             heads = [row for row in rows if row[0] < scored[0][0]][-2:]
             in_column = any(re.search(mine, line, re.I) for _, line in heads)  # Then each row is an experiment, and not a method.
             own = scored[:12] if in_column else [row for row in scored if re.search(mine, row[1], re.I)][:5] or scored[-3:]
-            found += [f"Section {caption!r}:"] + [f"{PAPER} line {number}: {line[:200]}" for number, line in heads + own]
+            found += [f"Section {whole.get(caption, caption)[:200]!r}:"] + [f"{PAPER} line {number}: {line[:200]}" for number, line in heads + own]
     for _, number, _, line in lines:
         line = re.sub(r"arXiv:\s*[\d.]+", "", line)
         if "|" not in line and not re.match(r"\d+(\.\d+)+\s.{0,70}$", line) and (at := re.search(r"\d+\.\d+\s*%|\d\.\d", line)) and RESULT.search(line[max(0, at.start() - 90):at.end() + 60]):
@@ -513,15 +514,33 @@ def _shown(places: list[tuple], n: int, value: str) -> str:
     return ", ".join([f"{file} line {number}"] + [f"under {heading[:60]!r}"] * bool(heading) + [f"column {column!r}"] * bool(column)) + f": {line.strip()}"
 
 
+# "Macro-F1", "macro avg f1", "F1 (macro)", "F1Ma", and "micro- and macro-F1" for both kinds.
+F1_KINDS = {f"{kind} F1": rf"{kind}[-_ ]*(?:avg|averaged?)?[-_ ]*f(?:1|-?(?:score|measure))|f1[-_ (]*{kind[:2]}(?:{kind[2:]})?(?![a-z])|{kind}[-_ ]*(?:/|and|&|,)[-_ ]*{other}"
+            for kind, other in (("macro", "micro"), ("micro", "macro"))}
 FAMILIES = {"AUC": r"auc|roc", "average precision": r"(?<![a-z])ap(?![a-z])|average precision", "F1": r"f1|f-?(score|measure)", "top-5": r"top-?5|@5(?!\d)",
-            "accuracy": r"(?<![a-z])acc(uracy|uracies)?(?![a-z])|top-?1(?!\d)|@1(?!\d)|micro[-_ ]?f1|f1[-_ ]?mi",  # The same if each item has one label.
+            "accuracy": r"(?<![a-z])acc(uracy|uracies)?(?![a-z])|top-?1(?!\d)|@1(?!\d)",
             "error": r"(?<![a-z])(err(or)?|wer)(?![a-z])", "loss": r"loss", "perplexity": r"ppl|perplexity", "BLEU": r"bleu", "mAP": r"(?<![a-z])map(?![a-z])",
             "MRR": r"(?<![a-z])mrr(?![a-z])", "hits": r"(?<![a-z])h(its?)?@\d", "NDCG": r"ndcg", "IoU": r"(?<![a-z])m?iou(?![a-z])"}
 
 
 def _families(text: str) -> set[str]:
-    found = {name for name, words in FAMILIES.items() if re.search(words, text, re.I)}
+    found = {name for name, words in F1_KINDS.items() if re.search(words, text, re.I)}
+    rest = re.sub("|".join(F1_KINDS.values()), " ", text, flags=re.I)
+    found |= {name for name, words in FAMILIES.items() if re.search(words, rest, re.I)}
+    if "micro F1" in found:
+        found.add("accuracy")  # The same if each item has one label.
     return found - {"accuracy"} if "top-5" in found else found
+
+
+def _same(one: set[str], other: set[str]) -> bool:
+    """Whether two numbers can be the same kind of score. Many papers and scripts only say "F1", and mean one of its two kinds."""
+    return bool(one & other) or "F1" in one | other and all(kinds & {"F1", *F1_KINDS} for kinds in (one, other))
+
+
+def _fitting(printed: list[str], kinds: set[str]) -> list[str]:
+    """The labels for this kind of score, those that name it first."""
+    fit = [name for name in printed if _same(_families(name), kinds) and not VALIDATION.search(name)]
+    return sorted(fit, key=lambda name: not _families(name) & kinds)
 
 
 def _names(text: str) -> set[str]:
@@ -550,14 +569,23 @@ def defaults(repo: Path, command: str) -> dict[str, str]:
             and (WHICH.search(name) and re.fullmatch(r"[\w./-]{1,30}", value) if isinstance(value, str) else LENGTH.search(name) and value > 0)}
 
 
-def doubt(places: list[tuple], n: int, value: str, command: str, label: str, settings: dict[str, str]) -> str | None:
+def _measures(places: list[tuple], n: int, value: str) -> set[str]:
+    """What kind of score a number is, by the words above it, before it, or in the caption."""
+    file, _, heading, line = places[n]
+    near = line[max(0, line.find(value) - 40):line.find(value)].rpartition("|")[2]
+    # A heading is cut short, and a caption can end with what the table measures. One was cut right before "of accuracy", and a wrong score got through.
+    caption = next((said for source, _, _, said in places if heading and source == file == PAPER and said.startswith(heading)), heading)
+    return next((found for text in (" ".join(_column(places, n, value)), near, caption) if (found := _families(text))), set())
+
+
+def doubt(places: list[tuple], n: int, value: str, command: str, label: str, settings: dict[str, str], printed: list[str] | None = None) -> str | None:
     """A sign that the number belongs to another experiment than the command and the label. The table itself gives it away."""
     file, _, heading, line = places[n]
     (heads, rows), column, row = _table(places, n), _column(places, n, value), _cells(line)[0] if "|" in line else ""
-    near = line[max(0, line.find(value) - 40):line.find(value)].rpartition("|")[2]
-    of_number = next((found for text in (" ".join(column), near, heading) if (found := _families(text))), set())
-    if of_number and (of_label := _families(label)) and not of_number & of_label:
-        return f"the authors' number is {' or '.join(sorted(of_number))}, but {label!r} is {' or '.join(sorted(of_label))}"
+    if (of_number := _measures(places, n, value)) and (of_label := _families(label)) and not _same(of_number, of_label):
+        # Told only that the code prints this one as well, the scout sent it in 3 of 15 tries. Told that this is the label, in all 15.
+        fits, kind = _fitting(printed or [], of_number), " or ".join(sorted(of_number))
+        return f"the authors' number is {kind}, but {label!r} is {' or '.join(sorted(of_label))}" + (f". The label for {kind} is {fits[0]!r}" if fits else "")
     for source, number, _, said in places:  # Such as "add --use_cfg to reproduce the reported results".
         if source != PAPER and re.search(r"reproduc|reported|our results|paper'?s results", said, re.I) and not RUNS.search(said):
             if missing := [flag for flag in re.findall(r"(?<![\w-])--[A-Za-z][\w-]+", said) if not re.search(rf"{flag}(?![\w-])", command)]:
@@ -870,7 +898,8 @@ def build(known: dict, repo: Path, paper_text: str, needs: dict, command: str, v
             problems.append(f"label must be the few words that the code prints right before the number, such as 'Test accuracy:', not {label[:60]!r}")
         elif not all(_flat(part) in _flat(code) or _composed(part, code, command) for part in label_parts(words, code)):
             seen = labels(repo, command) or prints(repo, command)[:12]
-            alike = [name for name in (one.split("   (")[0] for one in seen) if _families(name) & _families(words) and not VALIDATION.search(name)]
+            kind = _families(words) or (_measures(*found, value) if found else set())
+            alike = _fitting([one.split("   (")[0] for one in seen], kind)
             problems.append(f"the code that this command runs does not print the words {words!r}. " + (f"The label is probably {alike[0]!r}. " if alike else "")
                             + "It prints: " + " || ".join(seen or ["nothing that looks like a result"]))
         elif VALIDATION.search(words) and not VALIDATION.search(quote) and (tests := [n for n in labels(repo, command) if re.search("test", n, re.I)]):
@@ -899,7 +928,7 @@ def build(known: dict, repo: Path, paper_text: str, needs: dict, command: str, v
         "timeout_s": RUN_SECONDS, "needs": needs, "command_from": chosen_by,
         "claim_from": "an agent, after the user had named the number" if value in asked_numbers(repo, wanted) else "an agent",
         "defaults": ", ".join(f"{name} {chosen}" for name, chosen in sorted(settings.items(), key=lambda item: item[1].isdigit()))[:120],
-        "doubt": found and doubt(*found, value, command, words, settings),
+        "doubt": found and doubt(*found, value, command, words, settings, [one.split("   (")[0] for one in labels(repo, command)]),
     }, []
 
 

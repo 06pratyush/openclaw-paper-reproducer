@@ -65,8 +65,11 @@ class Guard(unittest.TestCase):
         self.assertEqual(self.judge("model.py", "return x", "return x * 2").category, "source")
 
     def test_edit_with_the_claimed_number_is_refused(self):
-        got = self.judge("model.py", "return x", "print('score 92.60'); return x")
-        self.assertEqual((got.action, got.category), ("refuse", "target"))
+        for number in ("92.60", "0.926"):  # Much code prints a percentage as a share.
+            got = self.judge("model.py", "return x", f"print('score {number}'); return x")
+            self.assertEqual((got.action, got.category), ("refuse", "target"), number)
+        self.assertEqual(guard._forms("81.0"), ["81.0"])  # 0.81 is too common in other code.
+        self.assertEqual((guard._forms("11.90"), guard._forms("0.9264"), guard._forms("-142.29")), (["11.90", "0.119"], ["0.9264"], ["-142.29"]))
 
     def test_edit_with_hidden_characters_is_refused(self):
         for hidden in ("\u202e", "\u200b", "\x1b[8m"):  # reversed text, zero width, invisible in a terminal

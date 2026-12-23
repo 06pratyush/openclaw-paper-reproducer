@@ -49,7 +49,7 @@ LENGTH = re.compile(r"epoch|iter|steps?$", re.I)  # and for how long.
 ASIDE = re.compile(r"dir|path|root|file|folder|save|log|warm|eval|every|print|start|decay|parallel|version", re.I)
 SCORE = r"acc(?!ord|ount|ess|ept|eler|umul|omp|omm|urate|us)|f1|auc|roc|\bap\b|precision|recall|prec@|top-?[15]\b|error|bleu|rouge|\bmap\b|dice|ndcg|spearman|pearson"
 SCORE += r"|(?<![a-z])(?:wer|cer|m?iou|mrr|hits?@\d*|hr@\d*)(?![a-z])"
-RESULT = re.compile(SCORE + r"|test|loss|score|result|rmse|\bmae\b|\bmse\b|perplexity|ppl|psnr|ssim|reward|metric|elbo|likelihood|(?<![a-z])(?:fid|nll|bp[dc])(?![a-z])", re.I)
+RESULT = re.compile(SCORE + r"|test|loss|score|result|rmse|\bmae\b|\bmse\b|perplexity|ppl|psnr|ssim|reward|(?<!geo)metric|elbo|likelihood|(?<![a-z])(?:fid|nll|bp[dc])(?![a-z])", re.I)
 NUMBER = r"(?<![\w.,-])-?\d+(?:\.\d+)?(?![\w]|\.\d|,\d)"
 RUNS = re.compile(r"(?:^|[\s`$>;&(])((?:[A-Z][A-Z0-9_]*=\S+\s+)*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:python[\d.]*|bash|sh)\s+[^`]*)")
 
@@ -361,7 +361,7 @@ def results(repo: Path) -> list[str]:
     lines, found, section = _lines(repo), [], ""
     for n, (file, number, heading, line) in enumerate(lines):
         ruled = n + 1 < len(lines) and re.fullmatch(r"[|\s:+=-]*-{2,}[|\s:+=-]*", lines[n + 1][3]) is not None
-        bare = re.sub(r"https?://[^\s)]+", " ", line).replace("*", "")
+        bare = re.sub(r"https?://[^\s)]+|\d+(?:\.\d+){2,}", " ", line).replace("*", "")  # Neither a link nor a version such as 1.5.0 is a result.
         table = "|" in line and re.search(NUMBER, bare)
         spoken = any(RESULT.search(bare[max(0, m.start() - 90):m.end() + 60]) for m in re.finditer(r"\d\.\d|\d\s*\\?%", bare))
         if ("|" in line and ruled) or ((table or spoken) and not RUNS.search(line)):
@@ -482,15 +482,27 @@ def _column(places: list[tuple], n: int, value: str) -> list[str]:
     return list(dict.fromkeys(row[at][:30] for row in _table(places, n)[0] if at and row[at]))
 
 
-def _find(repo: Path, paper_text: str, value: str, quote: str) -> tuple[list[tuple], int] | None:
-    """The quoted line in the README or the paper."""
+def _find(repo: Path, paper_text: str, value: str | None, quote: str) -> tuple[list[tuple], int] | None:
+    """The quoted line in the README or the paper. Without a value, the first line that fits the quote."""
     # A few words are enough to find the line, but it has to hold the number itself.
     want = _squeeze(re.sub(r"^\s*[\w./-]+ line \d+:", "", quote))  # The lists for the agent start each line like that.
     places = [(file, number, heading, line.replace("*", "")) for file, number, heading, line in _lines(repo) + _paper_lines(paper_text)]
     for n, (*_, line) in enumerate(places):
-        if _states(line, value) and want and (want in _squeeze(line) or (len(line) > 20 and _squeeze(line) in want)):
+        if (value is None or _states(line, value)) and want and (want in _squeeze(line) or (len(line) > 20 and _squeeze(line) in want)):
             return places, n
     return None
+
+
+def _other_unit(value: str, text: str) -> list[str]:
+    """The numbers in a text that are the same share, written as a percentage or the other way round.
+
+    An agent that has seen the code print 0.832 writes that for the paper's 83.2, and nothing it is told makes it see the difference.
+    """
+    number = Decimal(value)
+    if abs(number) > 100 or len(number.normalize().as_tuple().digits) < 2:  # 0.5 and 50 are too often two different things.
+        return []
+    other = number.scaleb(2 if abs(number) <= 1 else -2)
+    return [found for found in dict.fromkeys(re.findall(NUMBER, text)) if Decimal(found) == other]
 
 
 def _shown(places: list[tuple], n: int, value: str) -> str:
@@ -837,12 +849,19 @@ def build(known: dict, repo: Path, paper_text: str, needs: dict, command: str, v
         return None, [f"value must be one number, not {given[:40]!r}. {choose}"]
     problems = _check_command(repo, command)
     wanted, found = known.get("wanted", ""), _find(repo, paper_text, value, quote)
+    for number in [] if found or _states(wanted, value) else _other_unit(value, f"{quote} {wanted}"):
+        if (there := _find(repo, paper_text, number, quote)) or _states(wanted, number):
+            value, found = number, there
+            break
     if found:
         source, line = _shown(*found, value), found[0][found[1]][3]
     else:
         source, line = f"your message: {wanted[:120]}", wanted
     if not found and not _states(wanted, value):
-        problems.append(f"no line of the README or the paper has {value} together with that quote. Copy the whole line that has the number, exactly")
+        near = _find(repo, paper_text, None, quote)
+        has = list(dict.fromkeys(re.findall(NUMBER, re.sub(r"(?:±|\+/?-|\\pm)\s*\d+(?:\.\d+)?", " ", near[0][near[1]][3])))) if near else []
+        problems.append(f"the quoted line does not have {value}. It has {', '.join(has[:8])}. Send one of these as `value`, or quote the line that has {value}" if has else
+                        f"no line of the README or the paper has {value} together with that quote. Copy the whole line that has the number, exactly")
     words = tidy_label(label)
     sources = [] if problems else [source for _, source in code_of(repo, command)]
     code = SPLIT.join(texts(source) for source in sources)

@@ -107,6 +107,18 @@ read its code: [GRACE](https://github.com/CRIPAC-DIG/GRACE), four times. The cod
   up for approval. Claude stopped there, because that decision belongs to a person. So nobody has taken this paper through the harness to the end yet.
 - By hand, in the same container and with that one line changed, the code gave 83.5, 83.4, and offline 83.9 and 83.9.
 
+### GRACE, run by the author
+
+After those tests the author ran GRACE from a clean clone, with `Reproduce https://github.com/CRIPAC-DIG/GRACE in step mode.`, and answered the questions.
+
+| Case | Commit | Verdict | Measured | Claimed | Attempts | Start to verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| [`grace`, step mode](grace-step/report.md) | `deaeb42` | Not attempted | none | 83.2 | 0 | 83 s |
+
+- **First run.** The scout quoted the right line of the paper, with the right command and label. But it wrote the number as 0.832, the way the code prints it, and not as 83.2. The harness
+  answered that no line has that number, the scout sent the same eight times, and the case ended before any question. That is a fault of the harness. Since then, it takes such a number as
+  the paper writes it, and if a number is not in the quoted line at all, it says which ones are.
+
 ## Prepared papers
 
 22 December 2026. These five come with a claim file. Each run started with `Reproduce <name> in auto mode.` Then the author ran `resnet20` in step mode, once on the same day and once

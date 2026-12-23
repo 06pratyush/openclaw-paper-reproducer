@@ -202,13 +202,32 @@ class Lists(unittest.TestCase):
         self.assertIsNotNone(self.build(quote=f"README.md line 16: {ROW}")[0])
 
     def test_the_number_must_stand_in_that_line(self):
-        self.assertIn("no line", self.problem(value="99.9"))
-        self.assertIn("no line", self.problem(value="1.5"))  # part of 81.5
+        self.assertIn("does not have 99.9. It has 81.5", self.problem(value="99.9"))
+        self.assertIn("does not have 1.5. It has 81.5", self.problem(value="1.5"))  # part of 81.5
         self.assertIn("no line", self.problem(quote="| Other | 81.5 |"))
         self.assertIn("Choose one of these: 84.2 or 85.3", self.problem(value="84.2-85.3"))
         for value in ("81.5±0.4", "81.5% +/- 0.4", "81.5 \\pm 0.4", "81.5+-0.4"):
             self.assertEqual(self.build(value=value)[0]["value"], "81.5", value)
         self.assertEqual(self.build(value="99.9", wanted="I want 99.9")[0]["source"], "your message: I want 99.9")
+
+    def test_a_share_and_a_percentage_are_the_same_number(self):
+        """The code prints 0.815, so a scout wrote that for the paper's 81.5, eight times in a row, and the case ended."""
+        for value in ("0.815", "0.8150", ".815"):
+            claim, problems = self.build(value=value)
+            self.assertEqual((problems, claim and claim["value"]), ([], "81.5"), value)
+            self.assertEqual(verdict.read_metric("Test set results: loss= 0.5 accuracy= 0.8190\n", claim["metric"]), Decimal("81.9"))
+        line = "PAPER.txt line 81: GRACE | 83.2\u00b10.5 | 72.1\u00b10.5 | 0.914 |"
+        for value, quote, taken in (("0.832", line, "83.2"), ("91.4", line, "0.914"), ("0.721", line, "72.1")):
+            claim, problems = claims.build(KNOWN, self.repo, line.partition(": ")[2] + "\n", {}, COMMAND, value, quote, LABEL)
+            self.assertEqual((problems, claim and claim["value"]), ([], taken), value)
+        self.assertEqual(self.build(value="0.815", quote="as the user said", wanted="Check the 81.5 on Cora")[0]["source"], "your message: Check the 81.5 on Cora")
+        said = claims.build(KNOWN, self.repo, "Toy | 50 epochs | 83.2\u00b10.4 | 832 |\n", {}, COMMAND, "0.5", "Toy | 50 epochs", LABEL)[1]
+        self.assertEqual(said[0].partition(". Send")[0], "the quoted line does not have 0.5. It has 50, 83.2, 832")  # 0.5 is not 50, nor the authors' spread.
+        self.assertIn("does not have 8.32. It has", claims.build(KNOWN, self.repo, "Toy | 83.2 |\n", {}, COMMAND, "8.32", "Toy | 83.2 |", LABEL)[1][0])
+
+    def test_the_version_of_a_package_is_no_result(self):
+        (self.repo / "README.md").write_text("# Toy\n## Requirements\n- torch-geometric 1.5.0\n- torch-geometric 1.5\n- torchmetrics 0.11.4\n\n## Results\nWe reach a metric of 81.5 on Cora.\n")
+        self.assertEqual(claims.results(self.repo), ["Section 'Results':", "README.md line 8: We reach a metric of 81.5 on Cora."])
 
     def test_the_label_must_be_something_that_the_code_prints(self):
         self.assertIsNotNone(self.build(label="test_roc:")[0])

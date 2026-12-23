@@ -1,0 +1,20 @@
+{
+  "case": "grace-step-20261223-155554",
+  "verdict": "not_attempted",
+  "reason": "no claim was found that could be checked against the repo",
+  "claim": {
+    "id": "grace",
+    "open": true,
+    "repo": "https://github.com/CRIPAC-DIG/GRACE",
+    "commit": "b3b5ac3fcbaabbb50e8bd69a075b46cd82a50378",
+    "paper": "https://arxiv.org/abs/2006.04131",
+    "title": "Deep Graph Contrastive Representation Learning",
+    "wanted": "",
+    "mode": "step"
+  },
+  "environment": null,
+  "patches": [],
+  "attempts": 0,
+  "attempt_seconds": 0,
+  "ask": true
+}

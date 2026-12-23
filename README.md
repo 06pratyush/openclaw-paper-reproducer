@@ -229,7 +229,7 @@ one try. The scout's own suggestion was wrong twice and missing once, so each ti
 After these, `tcn` was run once more, because its second run had been cut off. It did not match: a loss of 2.97, claimed 3.07 ±0.031. That is better than the paper, and still a miss.
 
 In all runs of papers from a link Claude, and not a person, answered the claim question. The harness was changed again after them, because of what they showed.
-How it did on one more paper, in tests, is told [here](samples/README.md#papers-picked-by-a-rule).
+How it did on one more paper, GRACE, is told [here](samples/README.md#grace-run-by-the-author): in tests, and in a run that ended because the scout wrote 0.832 for the paper's 83.2.
 
 **Prepared papers**, in auto mode unless it says step mode:
 

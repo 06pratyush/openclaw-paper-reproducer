@@ -10,6 +10,7 @@ import difflib
 import re
 import warnings
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path, PurePosixPath
 
 
@@ -229,6 +230,13 @@ def _parses(text: str) -> str | None:
     return None
 
 
+def _forms(claimed: str) -> list[str]:
+    """The claimed number, and for a percentage the same as a share, because much code prints 0.832 for 83.2."""
+    number = Decimal(claimed)
+    share = format(number.scaleb(-2).normalize(), "f")
+    return [claimed] + [share] * (1 < abs(number) <= 100 and len(number.normalize().as_tuple().digits) > 2)  # 0.81 is too common in other code.
+
+
 def judge_edit(repo: Path, relative: str, old: str, new: str, claimed: str, eval_files: set[str]) -> Verdict:
     try:
         target = resolve(repo, relative)
@@ -240,8 +248,8 @@ def judge_edit(repo: Path, relative: str, old: str, new: str, claimed: str, eval
         return Verdict("refuse", "invalid", str(err))
     if not all(c.isprintable() or c in "\n\t" for c in new):
         return Verdict("refuse", "invalid", "the edit contains hidden characters")
-    if claimed in new and claimed not in old:
-        return Verdict("refuse", "target", f"the edit contains the claimed number {claimed}")
+    if written := next((number for number in _forms(claimed) if number in new and number not in old), None):
+        return Verdict("refuse", "target", f"the edit contains the claimed number {written}")
     if target.suffix == ".py" and not _parses(before) and (broken := _parses(after)):
         return Verdict("refuse", "invalid", f"the file would no longer be valid Python: {broken}. Check the indentation of new")
     modules = {p.stem for p in repo.rglob("*.py")} | {p.parent.name for p in repo.rglob("__init__.py")}

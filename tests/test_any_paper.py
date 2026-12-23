@@ -214,6 +214,26 @@ class Lists(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "names no GitHub repo"):
             claims.draft("arxiv.org/abs/1234.56789", ask=lambda url: feed, find_head=lambda repo: "0" * 40)
 
+    def test_the_papers_own_page_comes_first_and_silence_is_not_an_answer(self):
+        page = ('<meta name="citation_title" content="Toy &amp; Networks" /><blockquote class="abstract mathjax">We train.</blockquote>'
+                '<td class="tablecell comments mathjax">Code at <a href="https://github.com/a/toy">this https URL</a></td>')
+
+        def ask(url):
+            if "/abs/" not in url:
+                raise TimeoutError
+            return page
+        known, text = claims.draft("https://arxiv.org/abs/1234.56789", ask=ask, find_head=lambda repo: "0" * 40)
+        self.assertEqual((known["repo"], known["title"], text), ("https://github.com/a/toy", "Toy & Networks", ""))
+
+        def silent(url):
+            raise TimeoutError
+        with self.assertRaisesRegex(ValueError, "arXiv did not answer. Ask the user to try again"):
+            claims.draft("https://arxiv.org/abs/1234.56789", ask=silent, find_head=lambda repo: "0" * 40)
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "README.md").write_text("# Toy\nCode for [Toy](https://arxiv.org/abs/1234.56789).\n")
+            with self.assertRaisesRegex(ConnectionError, "did not answer"):
+                claims.paper_of(Path(folder), ask=silent)
+
     def test_modules_and_shell_scripts_are_followed(self):
         (self.repo / "run.sh").write_text("python train.py\n")
         (self.repo / "pkg").mkdir()

@@ -13,7 +13,7 @@ from functools import wraps
 from pathlib import Path
 
 from . import claims, container, downloads, envspec, gpu, guard, imports, notebook, profiles, report, verdict
-from .case import MAX_TEXT, Case, as_code, check_claim, edit_text
+from .case import MAX_TEXT, Case, as_code, check_claim, digest, edit_question, edit_text
 from .ollama import Ollama, OllamaError
 
 MAX_ATTEMPTS = 6
@@ -148,10 +148,10 @@ def no_claim(case: Case, reason: str) -> dict:
 
 
 @_one_at_a_time
-def gave_up(case: Case, agent: str) -> dict:
+def gave_up(case: Case, agent: str, outcome: str = "ok") -> dict:
     """An agent came back without a submission. After a few times nobody will, and the user must not wait for ever."""
     state = case.state()
-    case.log("nothing submitted", agent=agent, state=state)
+    case.log("nothing submitted", agent=agent, state=state, outcome=outcome)
     if sum(e["event"] == "nothing submitted" and (e["agent"], e["state"]) == (agent, state) for e in case.events()) < MAX_EMPTY_HANDED:
         return {"status": "open"}
     if agent == "reporter":
@@ -222,7 +222,14 @@ def propose_edit(case: Case, path: str, old: str, new: str) -> dict:
         decision = guard.judge_edit(repo, path, old, new, claim["value"], set(claim.get("eval_files", [])))
     patch = {"path": path, "old": old, "new": new, "action": decision.action, "category": decision.category}
     patch_hash = case.patch_hash(patch)
-    case.log("edit proposed", hash=patch_hash, **patch, reason=decision.reason)
+    if decision.action == "gate" and claim["mode"] != "auto" and (size := len(as_code(edit_question(patch)))) > MAX_TEXT:
+        problem = (f"a person must approve this edit and see every change. That takes {size} characters, and the most is {MAX_TEXT}. "
+                   f"Change fewer lines: only what the error needs.{_where_it_stopped(last, path, text)}")
+        case.log("edit not usable", path=path, old=old, new=new, reason=problem)
+        return {"status": "rejected", "problems": [problem]}
+    result = digest([path, guard.apply(text, old, new)])
+    refused = [e.get("result") for e in _refused_edits(case)]
+    case.log("edit proposed", hash=patch_hash, **patch, reason=decision.reason, result=result)
     if decision.action == "refuse":
         return {"status": "rejected", "problems": [decision.reason]}
     if decision.action == "allow":
@@ -231,12 +238,8 @@ def propose_edit(case: Case, path: str, old: str, new: str) -> dict:
     if claim["mode"] == "auto":
         reason = f"needs an edit that auto mode refuses: {decision.reason}"
         return {"status": "refused", **case.close({"verdict": "failed", "reason": reason}, refused_edit=patch)}
-    if patch_hash in _refused_edits(case):
+    if result in refused:  # The same change, even if it was cut out of the file differently.
         return {"status": "rejected", "problems": ["a person has already refused exactly this edit. Propose a different one"]}
-    if (size := len(as_code(edit_text(patch)))) > MAX_TEXT:
-        return {"status": "rejected", "problems": [
-            f"a person must approve this edit and see every change. That takes {size} characters, and the most is {MAX_TEXT}. "
-            "Change fewer lines: only what the error needs"]}
     case.set_pending(patch)
     return {"status": "waiting", "reason": f"a person decides before the next attempt: {decision.reason}"}
 
@@ -266,8 +269,7 @@ def related(case: Case, crash: dict) -> list[str]:
         name = variable[1].replace("_", "[_-]")  # --start-epoch on the command line is start_epoch in the code
         found += [f"line {n} gives {variable[1]} the value {got[1]} when nothing else sets it: {line}" for n, line in lines
                   if (got := re.search(rf"--{name}\b.*default\s*=\s*([^,)]+)", line))]
-    for key in re.finditer(KEY, crash["code"]):
-        found += [f"line {n} reads {key[0]} too, so it would crash next: {line}" for n, line in lines if key[0] in line]
+    found += [f"line {n} reads {key} too, so it would crash next: {line}" for key, n, line in _same_key(text, crash)]
     return found[:6]
 
 
@@ -286,13 +288,27 @@ def _misses_the_crash(last: dict | None, state: str, path: str, text: str, old: 
         return f"the run stopped at {report.place(crash[-1])}. This edit does not change that line, so the same error would come back."
     if path != crash[-1]["path"] or not any(e.startswith("KeyError") for e in last["errors"]):
         return None
-    for key in re.finditer(KEY, crash[-1]["code"]):
-        if "setdefault" in new or re.search(re.escape(key[0]) + r"\s*=[^=]", new):
+    for key, n, line in _same_key(text, crash[-1]):
+        if "setdefault" in new or re.search(re.escape(key) + r"\s*=[^=]", new):
             continue  # The edit adds the key, so later lines can read it.
-        for n, line in enumerate(text.splitlines(), 1):
-            if n not in changed and n > crash[-1]["line"] and key[0] in line:
-                return f"line {n} reads {key[0]} too, so the same error would come back there: {line.strip()[:160]}. Replace all these lines in one edit."
+        if n not in changed and n > crash[-1]["line"]:
+            return f"line {n} reads {key} too, so the same error would come back there: {line}. Replace all these lines in one edit."
     return None
+
+
+def _same_key(text: str, crash: dict) -> list[tuple[str, int, str]]:
+    """The other lines of the file that read what the crashed line could not find, each with the key and its number."""
+    return [(key[0], n, line.strip()[:160]) for key in re.finditer(KEY, crash["code"])
+            for n, line in enumerate(text.splitlines(), 1) if n != crash["line"] and key[0] in line]
+
+
+def _where_it_stopped(last: dict | None, path: str, text: str) -> str:
+    """Which lines an edit is about, for an agent that wants to change too many."""
+    crash = [f for f in _in_repo(last)[-1:] if f["path"] == path]
+    if not crash:
+        return ""
+    more = "".join(f", and line {n} reads {key} too: {line}" for key, n, line in _same_key(text, crash[0])[:2])
+    return f" The run stopped at line {crash[0]['line']}: {crash[0]['code'][:160]}{more}. Copy every other line without a change"
 
 
 def _need_claim(case: Case) -> None:
@@ -319,8 +335,15 @@ def check_ready(case: Case, action: str) -> None:
         raise RuntimeError(f"nothing has changed since attempt {last['number']}")
 
 
-def _refused_edits(case: Case) -> list[str]:
-    return [e["edit"] for e in case.events() if e["event"] == "decision" and e["decision"] == "deny" and e.get("edit")]
+def _refused_edits(case: Case) -> list[dict]:
+    """The edits that a person has turned down. None is asked about twice, so this is also the number of times they said no."""
+    refused = {e["edit"] for e in case.events() if e["event"] == "decision" and e["decision"] == "deny" and e.get("edit")}
+    return list({e["hash"]: e for e in case.events() if e["event"] == "edit proposed" and e["hash"] in refused}.values())
+
+
+def refused_edits(case: Case) -> list[str]:
+    """For the fixer. Not knowing them, it proposes them again."""
+    return [edit_text(e) for e in _refused_edits(case)]
 
 
 def decide(case: Case, gate_hash: str, decision: str) -> dict:

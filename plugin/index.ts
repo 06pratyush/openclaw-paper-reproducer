@@ -139,7 +139,9 @@ export default definePluginEntry({
             if (!allowed) return reply({ ...(await harness("brief", {}, signal)), status: "error", problems: [`only the ${only} can do this`] });
             await answers.get(id); // The approval must be on disk before the harness looks for it.
             answers.delete(id);
-            return reply(await harness(name === "status" && agent === "lead" ? "brief" : name, params, signal));
+            // For the lead, this answers only when no run is going on, so there is nothing for it to ask twice.
+            if (name === "status" && agent === "lead") return reply(await harness("brief", { wait: true }, signal));
+            return reply(await harness(name, params, signal));
           },
         };
       };
@@ -165,15 +167,12 @@ export default definePluginEntry({
     });
     api.on("subagent_ended", async (event) => {
       working.delete(event.targetSessionKey);
-      // OpenClaw stops an agent that makes the same call 20 times. When a run was cancelled or the model could not be reached,
-      // nobody is at fault, and the same step can go on later.
-      const stopped = event.outcome === "timeout" || /times in a row/.test(event.error ?? "");
-      if (!stopped && (event.outcome ?? "ok") !== "ok") {
-        api.logger.warn(`an agent was cut off (${event.outcome}): ${event.error ?? event.reason}`);
-        return;
-      }
+      // OpenClaw stops an agent that makes the same call 20 times, and then only says "failed". So every failure counts, or a stuck
+      // agent would be sent out again without end. One that somebody stopped did nothing wrong.
+      const outcome = event.outcome ?? "ok";
+      if (["killed", "reset", "deleted"].includes(outcome)) return;
       ended += 1;
-      await harness("ended", { agent: event.targetSessionKey.split(":")[1] });
+      await harness("ended", { agent: event.targetSessionKey.split(":")[1], outcome });
     });
 
     // In Telegram, OpenClaw offers NO_REPLY to an agent that has nothing to say. It sends nothing, so a small model that
@@ -188,7 +187,7 @@ export default definePluginEntry({
       const step = await openStep();
       // An agent still counts as working while the lead gets its result, so that only matters if the step is an agent's.
       if (working.size && agents.includes(step.owner)) return;
-      if (step.owner === "wait") return; // The call that is running comes back by itself.
+      if (step.owner === "wait") return; // Whoever started that run goes on with the case.
       if (onCase && step.owner && step.owner !== "done") return { text: `This case is not finished. ${step.do}`, key: step.key };
       if (!silent || reminded) return; // A second silence is taken as meant.
       const text = onCase

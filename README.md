@@ -36,7 +36,7 @@ The five [prepared papers](#prepared-papers) skip step 2, because their claims c
 
 | Mode | What you decide |
 | --- | --- |
-| `step` | The result to check, and every run. If the paper's code has to be edited, you see every changed line first |
+| `step` | The result to check, and every run. If the paper's code has to be edited, you see the error and every changed line first |
 | `auto` | Only the result to check. An edit that could change the result is refused, and the case ends as failed |
 
 ## Any paper
@@ -107,8 +107,9 @@ bash openclaw/run.sh chat              # starts OpenClaw and opens the chat
 
 When the bottom of the chat says `gateway connected | idle`, type `Reproduce sgc in step mode.`, or send a link. Approval questions
 appear in the chat. **Deny** is preselected: press ↑ and Enter to allow. A question that nobody answers within 10 minutes ends the
-case, and is never taken as a yes. Type `/new` before the next paper, because a long chat confuses a small model. `/exit` closes the
-chat and stops OpenClaw. If that was in the middle of a case, send the same message again to go on with it.
+case, and is never taken as a yes. Type `/new` before the next paper, because a long chat confuses a small model.
+
+Esc stops what is running, and `/exit` closes the chat and OpenClaw. Send the same message again to go on with the case.
 
 For a prepared paper, auto mode asks nothing, so it also works in a script while `bash openclaw/run.sh gateway run` runs in another
 terminal:

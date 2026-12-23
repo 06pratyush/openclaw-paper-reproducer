@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -28,20 +29,82 @@ def digest(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def changes(patch: dict) -> list[str]:
-    """Every line an edit changes. "..." stands for lines that stay the same."""
+def changes(patch: dict, keep: int | None = None) -> list[str]:
+    """Every line an edit changes. "..." stands for lines that stay the same.
+
+    With `keep`, for a person who has to decide: old and new lines that belong together stand next to each other, a line that only
+    moved is shown once, and "..." also stands for a start or end that both lines share, except for about `keep` characters of it.
+    """
     old, new = patch["old"].splitlines(), patch["new"].splitlines()
-    shown = []
-    for kind, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
-        shown += ["..."] if kind == "equal" else [f"- {x}" for x in old[a:b]] + [f"+ {x}" for x in new[c:d]]
+    parts = [(kind == "equal", old[a:b], new[c:d]) for kind, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()]
     # The indentation that all of them share only takes up room.
-    spare = min((len(x) - 2 - len(x[2:].lstrip(" ")) for x in shown if x != "..." and x[2:].strip()), default=0)
-    return [x if x == "..." else x[:2] + x[2 + spare:] for x in shown]
+    spare = min((len(x) - len(x.lstrip(" ")) for same, *lines in parts if not same for x in sum(lines, []) if x.strip()), default=0)
+    shown = []
+    for same, *lines in parts:
+        before, after = ([x[spare:] for x in part] for part in lines)
+        if same:
+            shown += ["..."]
+        elif keep is None or len(before) + len(after) > 60:  # So many lines never fit.
+            shown += [f"- {x}" for x in before] + [f"+ {x}" for x in after]
+        else:
+            shown += _side_by_side(before, after, keep)
+    return shown
 
 
-def edit_text(patch: dict) -> str:
-    """What a person reads before approving an edit. It must show every change."""
-    return "\n".join([f"{patch['path']} ({patch['category']})", *changes(patch)])
+def _side_by_side(old: list[str], new: list[str], keep: int) -> list[str]:
+    """Each old line next to the new one that took its place, in the order that lets the most shared text be left out."""
+    @functools.cache
+    def rest(i: int, j: int) -> tuple[int, int, tuple[str, ...]]:
+        if i == len(old) or j == len(new):
+            lines = (*(f"- {x}" for x in old[i:]), *(f"+ {x}" for x in new[j:]))
+            return sum(map(len, lines)), 0, lines
+        options = [((f"- {old[i]}",), 0, rest(i + 1, j)), ((f"+ {new[j]}",), 0, rest(i, j + 1))]
+        start, end = _shared_ends(old[i], new[j])
+        if old[i] != new[j] and (moved := old[i].lstrip(" ")) == new[j].lstrip(" "):  # A chat that drops the spaces would show no difference.
+            options.insert(0, ((f"+ (moved {'right' if len(new[j]) > len(old[i]) else 'left'}) {moved}",), start + end, rest(i + 1, j + 1)))
+        elif start + end > 3:
+            a, b = _without_shared_ends(old[i], new[j], keep)
+            options.insert(0, ((f"- {a}", f"+ {b}"), start + end, rest(i + 1, j + 1)))
+        return min(((sum(map(len, lines)) + size, more - shared, (*lines, *after)) for lines, shared, (size, more, after) in options),
+                   key=lambda option: option[:2])
+    return list(rest(0, 0)[2])
+
+
+def _shared_ends(old: str, new: str) -> tuple[int, int]:
+    start = len(os.path.commonprefix([old, new]))
+    return start, len(os.path.commonprefix([old[start:][::-1], new[start:][::-1]]))
+
+
+def _without_shared_ends(old: str, new: str, keep: int) -> tuple[str, str]:
+    """An old and a new line without most of what both start and end with. Whatever differs stays."""
+    left, right = (max(0, n - keep) for n in _shared_ends(old, new))
+    while left and re.fullmatch(r"\w\w", old[left - 1:left + 1]):  # Never cut a word in two.
+        left -= 1
+    while right and re.fullmatch(r"\w\w", old[len(old) - right - 1:len(old) - right + 1]):
+        right -= 1
+    left, right = (n if n > 3 else 0 for n in (left, right))
+    a, b = ("..." * (left > 0) + x[left:len(x) - right] + "..." * (right > 0) for x in (old, new))
+    return a, b
+
+
+def edit_text(patch: dict, keep: int | None = None) -> str:
+    return "\n".join([f"{patch['path']} ({patch['category']})", *changes(patch, keep)])
+
+
+def edit_question(patch: dict, last: dict | None = None) -> str:
+    """What a person reads before approving an edit: the error, if there is room for it, and always every change."""
+    texts = [head + edit_text(patch, keep) for head in (reason_for(patch, last), "") for keep in (999, 60, 30, 15, 5)]
+    return next((x for x in texts if len(as_code(x)) <= MAX_TEXT), texts[-1])
+
+
+def reason_for(edit: dict, last: dict | None) -> str:
+    """The error that an edit is meant to fix. Without it, a person can only guess whether the edit makes sense."""
+    crash = [frame for frame in (last or {}).get("frames", []) if frame["path"]][-1:]
+    if not crash or not last["errors"]:
+        return ""
+    path, line, code = (crash[0][k] for k in ("path", "line", "code"))
+    hit = path == edit["path"] and any(x.startswith("- ") and code in x for x in changes(edit))
+    return f"{' '.join(last['errors'][-1].split())} ({path} line {line}{'' if hit else ', which this edit does not change'})\n"
 
 
 def as_code(text: str) -> str:
@@ -155,6 +218,12 @@ class Case:
         except RuntimeError:
             return True
 
+    def wait(self, seconds: float = 3600) -> None:
+        """Until a step that is running somewhere else is over."""
+        end = time.monotonic() + seconds
+        while self.is_busy() and time.monotonic() < end:
+            time.sleep(1)
+
     def _maybe(self, name: str):
         return self._read(name) if (self.sealed / f"{name}.json").exists() else None
 
@@ -252,6 +321,11 @@ class Case:
         self._write("unasked", False)
         return True
 
+    def was_turned_down(self) -> bool:
+        """Whether a person has just refused an edit, and nothing new was proposed since."""
+        latest = next((e for e in reversed(self.events()) if e["event"] in ("decision", "edit proposed", "environment", "attempt")), {})
+        return latest.get("decision") == "deny" and latest["edit"] is not None
+
     def first_time(self, problem: str, details: list[str]) -> bool:
         """Whether to raise a problem now. The same one is only raised once."""
         if not details or self._maybe("raised") == [problem, details]:
@@ -297,7 +371,7 @@ class Case:
         if action == "verify":
             title, text = "Run the final check", f"Offline, {claim['runs']} runs: {claims.run_line(claim)}"
         elif edit:
-            title, text = "Edit the paper's code, then run it", edit_text(edit)
+            title, text = "Edit the paper's code, then run it", edit_question(edit, last)
         else:
             title = f"Attempt {(last or {'number': 0})['number'] + 1}: {claim['id']}"
             spec = self.environment() or {}

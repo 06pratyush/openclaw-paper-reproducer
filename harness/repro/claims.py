@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import html
+import http.client
 import json
 import os
 import posixpath
@@ -40,8 +41,11 @@ RUNS = re.compile(r"(?:^|[\s`$>;&(])((?:[A-Z][A-Z0-9_]*=\S+\s+)*(?:cd\s+\S+\s*(?
 
 def _ask(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "paper-reproducer"})
-    with urllib.request.urlopen(request, timeout=30) as reply:
-        return reply.read(8 * 2**20).decode("utf-8", errors="replace")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            return reply.read(8 * 2**20).decode("utf-8", errors="replace")
+    except http.client.HTTPException as err:  # The connection broke off in the middle.
+        raise ConnectionError(f"{url}: {err}") from err
 
 
 class _Text(HTMLParser):
@@ -102,15 +106,25 @@ def plain(page: str) -> str:
 
 
 def paper(number: str, ask=_ask) -> dict:
-    """Title and text of a paper on arXiv. Either can be missing, because a claim can do without."""
+    """Title and text of a paper on arXiv. The text can be missing, because a claim can do without."""
     found = {"paper": f"https://arxiv.org/abs/{number}", "title": "", "summary": "", "text": ""}
     try:
-        entry = ask(f"https://export.arxiv.org/api/query?id_list={number}").partition("<entry>")[2]
-        for name, tag in (("title", "title"), ("summary", "summary"), ("comment", "arxiv:comment")):
-            if got := re.search(rf"<{tag}\b[^>]*>(.*?)</{tag}>", entry, re.S):
-                found[name] = " ".join(html.unescape(got[1]).split())
+        page = ask(found["paper"])
+        if got := re.search(r'<meta name="citation_title" content="(.*?)"\s*/?>', page, re.S):
+            found["title"] = " ".join(html.unescape(got[1]).split())
+        for name, start, end in (("summary", '<blockquote class="abstract', "</blockquote>"), ("comment", '<td class="tablecell comments', "</td>")):
+            if got := re.search(rf"{start}[^>]*>(.*?){end}", page, re.S):
+                found[name] = plain(got[1])
     except OSError:
         pass
+    if not found["title"]:  # arXiv's service for programs has the same, but can take half a minute.
+        try:
+            entry = ask(f"https://export.arxiv.org/api/query?id_list={number}").partition("<entry>")[2]
+            for name, tag in (("title", "title"), ("summary", "summary"), ("comment", "arxiv:comment")):
+                if got := re.search(rf"<{tag}\b[^>]*>(.*?)</{tag}>", entry, re.S):
+                    found[name] = " ".join(html.unescape(got[1]).split())
+        except OSError as err:
+            raise ConnectionError("arXiv did not answer") from err
     for site in ("https://arxiv.org/html/", "https://ar5iv.labs.arxiv.org/html/"):
         try:
             text = plain(ask(site + number))
@@ -150,7 +164,10 @@ def draft(source: str, wanted: str = "", ask=_ask, find_head=head) -> tuple[dict
     """What is known before an agent has looked: repo, commit and paper. Also returns the paper's text."""
     number, repo, about = ARXIV.search(source), link(source), None
     if number:
-        about = paper(number[1], ask)
+        try:
+            about = paper(number[1], ask)
+        except ConnectionError as err:
+            raise ValueError(f"{err}. Ask the user to try again in a few minutes") from err
         repo = repo or own_repo(" ".join((about.get("comment", ""), about["summary"], about["text"])))
         if repo is None:
             raise ValueError(f"{about['paper']} names no GitHub repo. Ask the user for the link to the paper's code")

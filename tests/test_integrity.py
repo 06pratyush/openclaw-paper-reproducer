@@ -1,9 +1,11 @@
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 import zlib
 from concurrent.futures import ThreadPoolExecutor
@@ -85,6 +87,37 @@ class Guard(unittest.TestCase):
         self.assertEqual(shown("a = 1\n", "a = 1; "), ["- a = 1", "- b = 2", "+ a = 1;     b = 2"])  # the lost line break shows
         self.assertEqual(shown("    b = 2", "  b = 2"), ["-   b = 2", "+ b = 2"])
 
+    def test_a_long_edit_is_shortened_only_where_both_lines_are_the_same(self):
+        old = "    print('=> loaded checkpoint {} (epoch {})'.format(args.evaluate, checkpoint['epoch']), flush=True, file=sys.stderr)"
+        new = old.replace("checkpoint['epoch']", "checkpoint.get('epoch', 0)")
+        self.assertEqual(changes({"old": old, "new": new}, 15), [
+            "- ...evaluate, checkpoint['epoch']), flush=True, ...", "+ ...evaluate, checkpoint.get('epoch', 0)), flush=True, ..."])
+        self.assertEqual(changes({"old": "a = 1", "new": "a = 2"}, 5), ["- a = 1", "+ a = 2"])  # too short to leave anything out
+        self.assertEqual(changes({"old": "a = load(1)\nb = 2", "new": "if 1:\n    a = load(1)\nb = 3"}, 5), ["+ if 1:", "+ (moved right) a = load(1)", "- b = 2", "+ b = 3"])
+        # Two lines were joined and changed: each old line stands next to the new one that it shares most with.
+        self.assertEqual(changes({"old": "x = 1\nprint('a long text that stays the same'\n    .format(b))", "new": "print('a long text that stays the same'.format(c))"}, 5),
+                         ["- x = 1", "- ...same'", "+ ...same'.format(c))", "-     .format(b))"])
+
+    def test_only_text_that_both_lines_share_is_left_out(self):
+        rng = random.Random(1)
+        words = ["epoch", "load(", "'x'", "= ", "    ", ")", "...", "args.start", ", ", "0"]
+        for _ in range(300):
+            old = ["".join(rng.choices(words, k=rng.randint(1, 12))) for _ in range(rng.randint(1, 5))]
+            new = [x if rng.random() < 0.3 else x.replace(rng.choice(words), rng.choice(words)) for x in old] + ["y = 1"] * rng.randint(0, 1)
+            for a, b in zip(old, new):
+                shown = cases._without_shared_ends(a, b, 5)
+                shared = ((i, j) for i in range(len(a) + 1) for j in range(len(a) + 1 - i)
+                          if a[:i] == b[:i] and a[len(a) - j:] == b[len(b) - j:] and i + j <= len(b))
+                self.assertTrue(any(shown == tuple("..." * (i > 0) + x[i:len(x) - j] + "..." * (j > 0) for x in (a, b)) for i, j in shared), (a, b, shown))
+            patch = {"old": "\n".join(old), "new": "\n".join(new)}
+            whole, short = changes(patch), changes(patch, 5)
+            for mark in "-+":  # Every changed line is there, once and in order.
+                lines = [x[2:] for x in short if x[0] == mark or "(moved " in x]
+                self.assertEqual(sum(x[0] == mark for x in whole), len(lines), (whole, short))
+                for x, y in zip((x[2:] for x in whole if x[0] == mark), lines):
+                    y = re.sub(r"^\(moved (left|right)\) ", "", y)
+                    self.assertTrue(y == x or y.removeprefix("...").removesuffix("...") in x, (x, y))
+
     def test_code_cannot_leave_the_block_it_is_shown_in(self):
         for text in ("- a\n+ b", "+ x = '```'\n- y", "+ ````\n+ `````diff"):
             _, first, *inside, last = cases.as_code(text).splitlines()
@@ -109,9 +142,14 @@ class Guard(unittest.TestCase):
     def test_says_which_line_was_copied_wrong(self):
         text = "a = load(path)\nb = a['epoch']\nc = b\nc = b\n"
         for old, problem in (("a = load(path)\nb = a['epochs']", "Line 2 of the file is: b = a['epoch']"), ("c = b", "appears 2 times"),
-                             ("a = load(path)\nc = b", "do not follow each other"), (" \n", "is empty")):
+                             ("a = load(path)\nc = b", "leaves out this line of the file: b = a['epoch']. Put it into old and into new"),
+                             ("b = a['epoch']\na = load(path)", "do not follow each other"), (" \n", "is empty")):
             with self.assertRaisesRegex(ValueError, re.escape(problem)):
                 guard.find(text, old)
+        text = ("if resume:\n    start = saved['epoch']\n    best = saved['best']\n    model.load(saved['state'])\n    print('loaded ({})'\n"
+                "          .format(saved['epoch']))\nprint('best')\n")
+        with self.assertRaisesRegex(ValueError, re.escape("this line of the file: model.load(saved['state']). Put it")):  # and two lines joined
+            guard.find(text, "start = saved['epoch']\nbest = saved['best']\nprint('loaded ({})'.format(saved['epoch']))")
 
     def test_an_edit_that_breaks_the_syntax_is_refused(self):
         self.assertIn("valid Python", self.judge("model.py", "    return x", "return x").reason)
@@ -405,8 +443,16 @@ class Flow(Setup, unittest.TestCase):
             case.make_current()
             with mock.patch.dict(os.environ, {"REPRO_HOME": str(self.home)}):
                 self.assertEqual(tools.call("brief", {})["next"], "wait")
+                self.assertIn("Call repro_status", tools.call("gate", {"action": "attempt"})["problems"][0])
+                asked.append(others.submit(tools.call, "brief", {"wait": True}))
+                time.sleep(1.5)
+            self.assertFalse(asked[0].done())
             return container.Result(0, "score 92.60\n")
-        self.assertEqual(runs.attempt(case, execute)["status"], "ok")
+
+        asked = []
+        with ThreadPoolExecutor(1) as others:
+            self.assertEqual(runs.attempt(case, execute)["status"], "ok")
+            self.assertEqual(asked[0].result(timeout=20)["next"], "verify")
 
     def test_same_state_is_not_run_twice_and_attempts_are_limited(self):
         case = self.open("auto")
@@ -565,6 +611,8 @@ class Tools(ToolSetup, unittest.TestCase):
         self.assertIn('{"path": "eval.py"}', tools.call("read", {})["do"])
         self.assertEqual(tools.call("read", {"path": "eval.py", "start_line": 5})["text"].splitlines()[0], "def main():")
         self.assertEqual(tools.call("search", {"text": "ACCURACY"})["matches"][0], "eval.py:1: from old.place import accuracy")
+        self.assertEqual(tools.call("search", {"text": r"old\.place"})["matches"][0], "eval.py:1: from old.place import accuracy")
+        self.assertIn("exact text", tools.call("search", {"text": "old.*accuracy"})["note"])
 
     def test_parallel_reads_do_not_collide(self):
         self.current()
@@ -719,6 +767,21 @@ class Crash(ToolSetup, unittest.TestCase):
             self.assertEqual(got["status"], status, got)
             self.assertIn(message or "", str(got.get("problems")))
 
+    def test_an_edit_that_is_too_long_is_told_which_lines_matter(self):
+        others = [f"value_{n} = load('{'x' * 60}')" for n in range(5)]
+        (self.source / "eval.py").write_text("\n".join(["start = saved['epoch']", *others, "print(saved['epoch'])"]) + "\n")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "y"], cwd=self.source, check=True)
+        self.commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.source, capture_output=True, text=True).stdout.strip()
+        case = self.current("step")
+        runs.decide(case, case.gate("attempt")["hash"], "allow")
+        runs.attempt(case, self.docker(code=1, output='  File "/work/eval.py", line 1, in <module>\n    start = saved[\'epoch\']\nKeyError: \'epoch\'\n'))
+        old = "\n".join(["start = saved['epoch']", *others, "print(saved['epoch'])"])
+        got = runs.propose_edit(case, "eval.py", old, old.replace("saved['epoch']", "saved.get('epoch')").replace("x" * 60, "y" * 60))
+        self.assertIn("stopped at line 1: start = saved['epoch'], and line 7 reads saved['epoch'] too: print(saved['epoch']). Copy every other line",
+                      got["problems"][0])
+        self.assertNotIn("edit proposed", [e["event"] for e in case.events()])  # The report would list it, though nobody was asked.
+        self.assertEqual(runs.propose_edit(case, "eval.py", old, old.replace("saved['epoch']", "saved.get('epoch')"))["status"], "waiting")
+
     def test_an_edit_somewhere_else_is_sent_back_once(self):
         case = self.current()
         runs.attempt(case, self.docker(code=1, output=self.OUTPUT))
@@ -736,6 +799,40 @@ class Crash(ToolSetup, unittest.TestCase):
             self.assertIn("output_end", tools.call("status", {})["last_attempt"])
             self.assertEqual(runs.propose_edit(case, "eval.py", "import numpy as np\n", "import numpy as np\nx = 1\n")["status"], "rejected")
             case.close({"verdict": "failed", "reason": "next"})
+
+    def test_the_question_says_which_error_an_edit_is_meant_to_fix(self):
+        for old, new, expected in (
+                ("accuracy())", "round(accuracy(), 2))", "KeyError: 'x' (eval.py line 6)\neval.py ("),
+                ("import numpy as np\n", "import numpy as np\nx = 1\n", "KeyError: 'x' (eval.py line 6, which this edit does not change)\neval.py ("),
+                ("accuracy())", f"round(accuracy(), 2))  # {'x' * 380}", "eval.py (")):
+            case = self.current("step")
+            runs.decide(case, case.gate("attempt")["hash"], "allow")
+            runs.attempt(case, self.docker(code=1, output=self.OUTPUT))
+            got = [runs.propose_edit(case, "eval.py", old, new) for _ in range(2 if "import" in old else 1)]
+            self.assertEqual(got[-1]["status"], "waiting", got)
+            shown = case.gate("attempt")
+            self.assertTrue(shown["text"].startswith(expected), shown["text"])
+            self.assertLessEqual(len(shown["shown"]), cases.MAX_TEXT)
+            self.assertIn(new.strip().splitlines()[-1], shown["text"])
+            case.close({"verdict": "failed", "reason": "next"})
+
+    def test_after_a_no_the_fixer_looks_for_another_edit(self):
+        case = self.current("step")
+        runs.decide(case, case.gate("attempt")["hash"], "allow")
+        runs.attempt(case, self.docker(code=1, output=self.OUTPUT))
+        self.assertTrue(tools.call("brief", {})["do"].startswith("Call sessions_spawn"))
+        self.assertNotIn("refused_by_the_user", tools.call("status", {}))
+        runs.propose_edit(case, "eval.py", "accuracy())", "round(accuracy(), 2))")
+        runs.decide(case, case.gate("attempt")["hash"], "deny")
+        self.assertRegex(tools.call("brief", {})["do"], "^The user does not want that edit.*Do not ask the user.*sessions_spawn.*fixer")
+        seen = tools.call("status", {})
+        self.assertIn("+ print('score', round(accuracy(), 2))", seen["refused_by_the_user"][0])
+        self.assertIn("different fix", seen["do"])
+        again = runs.propose_edit(case, "eval.py", "    print('score', accuracy())", "    print('score', round(accuracy(), 2))")  # the same, cut out differently
+        self.assertIn("already refused exactly this edit", again["problems"][0])
+        runs.propose_edit(case, "eval.py", "accuracy())", "round(accuracy(), 3))")
+        self.assertEqual(tools.call("brief", {})["do"], "Call repro_attempt.")
+        self.assertIn("round(accuracy(), 3)", case.gate("attempt")["text"])
 
     def test_an_edit_of_that_line_is_judged_at_once(self):
         case = self.current()

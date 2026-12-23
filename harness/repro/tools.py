@@ -29,8 +29,9 @@ STEPS = {
     "verify": "The code ran, but no result is confirmed yet, so do not tell the user one. Call repro_verify.",
     "done": "Tell the user the verdict, its `meaning`, the `reason` and what `code` says, in a few plain sentences.",
 }
-WAIT = ("A run of this case is going on right now. Do not call another tool. Tell the user that it is still running, and that the result comes "
-        "in this chat.")
+# After a "no", OpenClaw tells the lead that this is final. It then wants to ask the user what to do, and the case stands still.
+TURNED_DOWN = "The user does not want that edit, so the fixer has to find another one. Do not ask the user about it. "
+WAIT = "A run of this case is still going on. Call repro_status. It answers when the run is over."
 LAST = ' Your last sentence is: "For another paper, type /new first."'
 SHOW_EDIT = ' Your last sentence is: "To see that edit and decide yourself, type /new, and then: Reproduce {} in step mode."'
 # What the other three agents are told. An agent that is done must hear it, or it goes on looking for more to fix.
@@ -96,15 +97,19 @@ def open_draft(source: str, mode: str, wanted: str) -> tuple[Case, list[str]]:
         raise
     with tempfile.TemporaryDirectory() as folder:
         repo = runs.checkout(case, Path(folder) / "repo")
-        if not known["title"] and (about := claims.paper_of(repo)):
-            text = about["text"]
-            case.set_draft({**case.claim(), "paper": about["paper"], "title": about["title"]})
+        missed = []
+        try:
+            if not known["title"] and (about := claims.paper_of(repo)):
+                text = about["text"]
+                case.set_draft({**case.claim(), "paper": about["paper"], "title": about["title"]})
+        except ConnectionError as err:
+            missed = [f"{err}, so only results in the repo's README can be checked. For the tables in the paper, try again in a few minutes"]
         if not any(repo.rglob("*.py")) and not any(repo.rglob("*.ipynb")):
             case.close({"verdict": "not_attempted", "reason": "the repo has no Python code"})
             return case, []
     if text:
         (case.folder / claims.PAPER.lower()).write_text(text, encoding="utf-8")
-    warnings = [*decision.reasons, SURPRISES] + ([busy] if (busy := profiles.busy(card, Ollama())) else [])
+    warnings = [*missed, *decision.reasons, SURPRISES] + ([busy] if (busy := profiles.busy(card, Ollama())) else [])
     case.warn(warnings)
     return case, warnings
 
@@ -176,13 +181,20 @@ def _about(claim: dict) -> dict:
     return {"paper": title, "claim": f"{claim['value']} (allowed gap {claim['tolerance']}). {claim.get('source', '')}"}
 
 
-def brief() -> dict:
-    """The lead's view: what to do now. Shown the error itself, a small model starts fixing it instead of delegating."""
+def brief(wait: bool = False) -> dict:
+    """The lead's view: what to do now. Shown the error itself, a small model starts fixing it instead of delegating.
+
+    With `wait`, it answers once no run is going on. Told to come back later, the lead asked again every second.
+    """
     case = Case.current()
+    if wait:
+        case.wait()
     claim, last, step = case.claim(), case.last_attempt(), _next(case)
     found = {"case": case.folder.name, **_about(claim), "attempts": last["number"] if last else 0, "next": step, "do": STEPS[step]}
     if step in ("confirm", "attempt", "verify") and case.was_unasked():
         found["do"] = UNASKED
+    if step == "fixer" and case.was_turned_down():
+        found["do"] = TURNED_DOWN + STEPS[step]
     if case.is_busy():
         found |= {"next": "wait", "do": WAIT}
     elif step == "done":
@@ -246,6 +258,9 @@ def status() -> dict:
         elif crash.get("package"):
             found["last_attempt"]["failed_at"] = _in_package(crash["package"])
         found["last_attempt"]["output_end"] = last["tail"][-2500:]
+        if refused := runs.refused_edits(case):
+            found["refused_by_the_user"] = refused
+            found["do"] = "The user turned down the edits in `refused_by_the_user`. Submit a different fix for the error in last_attempt. Then stop."
     if result:
         found["result"] = _result(result)
         found["applied_edits"] = [edit_text(p) for p in result["patches"]]
@@ -292,7 +307,7 @@ def search(text: str) -> dict:
     """Lines that contain the text, with their file and line number."""
     if not text.strip():
         raise ValueError("search text is empty")
-    matches = []
+    matches, plain = [], re.sub(r"\\([^\w\s])", r"\1", text)
     with tempfile.TemporaryDirectory() as folder:
         repo = runs.checkout(Case.current(), Path(folder) / "repo")
         for file in sorted(p for p in repo.rglob("*") if p.is_file() and p.stat().st_size < 2**20):
@@ -304,7 +319,10 @@ def search(text: str) -> dict:
                     matches.append(f"{file.relative_to(repo).as_posix()}:{number}: {line.strip()[:160]}")
     matches += [f"{claims.PAPER}:{number}: {line.strip()[:160]}" for number, line in enumerate(Case.current().paper_text().splitlines(), 1)
                 if text.lower() in line.lower()]
-    return {"matches": matches[:MAX_MATCHES], "not_shown": max(0, len(matches) - MAX_MATCHES), **_reminder(Case.current())}
+    if not matches and plain != text:  # Written as a pattern, such as checkpoint\['epoch'\].
+        return search(plain)
+    hint = {} if matches or not re.search(r"[.\])][*+]|\|", text) else {"note": "This looks for exact text, not for a pattern."}
+    return {"matches": matches[:MAX_MATCHES], "not_shown": max(0, len(matches) - MAX_MATCHES), **hint, **_reminder(Case.current())}
 
 
 def submit_claim(command: str = "", value: str = "", quote: str = "", label: str = "", not_found: str = "") -> dict:
@@ -348,14 +366,16 @@ def submit_report(text: str) -> dict:
     return _done(report.write(Case.current(), text))
 
 
-def ended(agent: str) -> dict:
+def ended(agent: str, outcome: str = "ok") -> dict:
     """An agent has stopped. If its step is still open, it has submitted nothing that counts."""
     case = Case.current()
-    return runs.gave_up(case, agent) if {"report": "reporter"}.get(step := _next(case), step) == agent else {"status": "done"}
+    return runs.gave_up(case, agent, outcome) if {"report": "reporter"}.get(step := _next(case), step) == agent else {"status": "done"}
 
 
 def gate(action: str) -> dict | None:
     case = Case.current()
+    if case.is_busy():
+        return {"status": "error", "problems": [WAIT]}
     try:
         runs.check_ready(case, action)
     except RuntimeError:

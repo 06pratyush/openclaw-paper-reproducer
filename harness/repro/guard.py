@@ -101,6 +101,24 @@ def _squeeze(text: str) -> str:
     return "".join(text.split())
 
 
+def _left_out(text: str, old: str) -> list[str]:
+    """The lines of the file that old skips, if everything else in it stands there in the same order."""
+    places = [i for i, c in enumerate(text) if not c.isspace()]
+    whole, parts = _squeeze(text), [_squeeze(line) for line in old.splitlines() if line.strip()]
+    best, start = [], whole.find(parts[0])
+    while start >= 0:
+        found, at = [], start
+        for part in parts:
+            if (at := whole.find(part, at)) < 0:
+                break
+            found.append((at, at := at + len(part)))
+        if len(found) == len(parts) and (not best or found[-1][1] - start < best[-1][1] - best[0][0]):
+            best = found
+        start = whole.find(parts[0], start + 1)
+    gaps = [text[places[end]:places[begin - 1] + 1] for (_, end), (begin, _) in zip(best, best[1:], strict=False) if begin > end]
+    return [line.strip() for gap in gaps for line in gap.splitlines() if line.strip()]
+
+
 def find(text: str, old: str) -> str:
     """The file's own text that old means, or ValueError with what is wrong with old.
 
@@ -125,6 +143,9 @@ def find(text: str, old: str) -> str:
             near = difflib.get_close_matches(line, lines, 1)
             hint = f". Line {lines.index(near[0]) + 1} of the file is: {near[0][:160]}" if near else ""
             raise ValueError(f"old text has a line that is not in the file: {line[:160]}{hint}")
+    if 0 < len(left_out := _left_out(text, old)) <= 5:
+        raise ValueError(f"old text leaves out {'this line' if len(left_out) == 1 else 'these lines'} of the file: {' | '.join(left_out)[:400]}. "
+                         "Put it into old and into new as well, at the same place")
     raise ValueError("the lines of old text do not follow each other in the file. Replace fewer lines")
 
 

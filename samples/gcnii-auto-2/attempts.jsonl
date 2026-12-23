@@ -1,0 +1,11 @@
+{"time": "2026-12-23T05:07:40+0000", "event": "triage", "status": "run", "device": "cuda", "reasons": []}
+{"time": "2026-12-23T05:08:00+0000", "event": "claim proposed", "command": "python -u train.py --data cora --layer 64 --test", "value": "85.5", "tolerance": "0.86", "source": "README.md line 24, under 'Results', column 'Metric': | Cora       | 64 | 85.5  | Cham | 8  | 62.48 |", "label": "Test ... acc.:"}
+{"time": "2026-12-23T05:08:18+0000", "event": "decision", "title": "Is this the right claim to check?", "text": "Code: github.com/chennnM/GCNII\nRun (not in the README): python -u train.py --data cora --layer 64 --test\nMust give: 85.5, give or take 0.86\nRead from: the last number printed after \"Test ... acc.:\"\nFound in: README.md line 24, under 'Results', column 'Metric': | Cora       | 64 | 85.5  | Cham | 8  | 62.48 |\nPaper: Simple and Deep Graph Convolutional Networks", "decision": "allow", "hash": "cbd28f7979a2612e8ad0cc474cf4b23f22a4d345d09e8894540cc132758194fc", "edit": null}
+{"time": "2026-12-23T05:08:19+0000", "event": "claim frozen", "value": "85.5", "command": "python -u train.py --data cora --layer 64 --test"}
+{"time": "2026-12-23T05:08:33+0000", "event": "environment", "spec": {"pip": ["numpy", "scipy", "torch", "networkx>=2.1", "scikit-learn"], "python": "3.11", "torch_index": "cu128"}}
+{"time": "2026-12-23T05:08:57+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": ["qwen3.5:4b"]}
+{"time": "2026-12-23T05:11:17+0000", "event": "data kept", "folders": ["pretrained/"]}
+{"time": "2026-12-23T05:11:19+0000", "event": "attempt", "number": 1, "code": 0, "problem": "", "seconds": 146}
+{"time": "2026-12-23T05:11:43+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": ["qwen3.5:4b"]}
+{"time": "2026-12-23T05:14:19+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": []}
+{"time": "2026-12-23T05:17:07+0000", "event": "verdict", "verdict": "reproduced", "reason": "measured 85.000, claimed 85.5, gap -0.500, allowed 0.86"}

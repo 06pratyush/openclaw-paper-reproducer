@@ -1,0 +1,2 @@
+{"time": "2026-12-23T05:21:10+0000", "event": "triage", "status": "run", "device": "cuda", "reasons": []}
+{"time": "2026-12-23T05:22:10+0000", "event": "verdict", "verdict": "not_attempted", "reason": "nothing to check was found: The authors report no numerical value for test bpc on PTB in the paper."}

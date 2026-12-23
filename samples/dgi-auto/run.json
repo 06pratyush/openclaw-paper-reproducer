@@ -1,0 +1,69 @@
+{
+  "case": "dgi-auto-20261223-050144",
+  "verdict": "failed",
+  "reason": "the command ran without an error, but the output has no number after 'Average accuracy:'. Its last results: Loss: tensor(0.0441, device='cuda:0', / Average accuracy: tensor([0.8061], device='cuda:0')",
+  "claim": {
+    "id": "dgi",
+    "open": true,
+    "repo": "https://github.com/PetarV-/DGI",
+    "commit": "61baf67d7052905c77bdeb28c22926f04e182362",
+    "paper": "https://arxiv.org/abs/1809.10341",
+    "title": "Deep Graph Infomax",
+    "source": "PAPER.txt line 124, under 'Table 2: Summary of results in terms of classification accur', column 'Transductive / Cora': \ud835\udc17,\ud835\udc00 | DGI (ours) | 82.3 \u00b1 0.6% | 71.8 \u00b1 0.7% | 76.8 \u00b1 0.6% |",
+    "command": "python execute.py",
+    "run": "python execute.py",
+    "eval_files": [
+      "execute.py",
+      "layers/__init__.py",
+      "layers/discriminator.py",
+      "layers/gcn.py",
+      "layers/readout.py",
+      "models/__init__.py",
+      "models/dgi.py",
+      "models/logreg.py",
+      "utils/__init__.py",
+      "utils/process.py"
+    ],
+    "metric": {
+      "label": "Average accuracy:",
+      "pattern": "Average\\s+accuracy:[ \\t:=|>~*'\\\"(\\[]*(?:tensor\\()?(?<![\\w@.])(-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)(?!\\w)",
+      "pick": "last",
+      "percent": true
+    },
+    "value": "82.3",
+    "tolerance": "1.2",
+    "tolerance_from": "twice the authors' own \u00b10.6",
+    "runs": 2,
+    "deterministic": false,
+    "unseeded": true,
+    "timeout_s": 1800,
+    "needs": {
+      "vram_mib": 5731,
+      "ram_mb": 6232,
+      "cpu_path": true
+    },
+    "command_from": "an agent, because the README has no such line",
+    "mode": "auto"
+  },
+  "environment": {
+    "pip": [
+      "networkx",
+      "numpy",
+      "scipy",
+      "torch"
+    ],
+    "python": "3.11",
+    "torch_index": "cu128"
+  },
+  "patches": [
+    {
+      "path": "utils/process.py",
+      "old": "from scipy.sparse.linalg.eigen.arpack import eigsh",
+      "new": "from scipy.sparse.linalg import eigsh",
+      "action": "allow",
+      "category": "import"
+    }
+  ],
+  "attempts": 2,
+  "attempt_seconds": 50
+}

@@ -1,0 +1,20 @@
+{
+  "case": "tcn-auto-20261223-052336",
+  "verdict": "not_attempted",
+  "reason": "no claim was found that could be checked against the repo",
+  "claim": {
+    "id": "tcn",
+    "open": true,
+    "repo": "https://github.com/locuslab/TCN",
+    "commit": "2f8c2b817050206397458dfd1f5a25ce8a32fe65",
+    "paper": "https://arxiv.org/abs/1803.01271",
+    "title": "An Empirical Evaluation of Generic Convolutional and Recurrent Networks for Sequence Modeling",
+    "wanted": "cd TCN/poly_music && python music_test.py",
+    "mode": "auto"
+  },
+  "environment": null,
+  "patches": [],
+  "attempts": 0,
+  "attempt_seconds": 0,
+  "ask": true
+}

@@ -1,60 +1,73 @@
-# Paper Reproducer
+<h1 align="center">Paper Reproducer</h1>
 
-Send a link to a machine learning paper's code, and a team of local [OpenClaw](https://openclaw.ai) agents finds a
-result to check, gets the code running on your own GPU, repairs what broke, and tells you whether the published
-number holds up. No cloud model is involved.
+<p align="center">
+  <b>Send a link to a machine learning paper. Local <a href="https://openclaw.ai">OpenClaw</a> agents get its code running on your GPU,<br>
+  and a script tells you whether the published number holds up.</b>
+</p>
 
-> Reproduce https://github.com/Diego999/pyGAT in auto mode.
+<p align="center">
+  <a href="https://github.com/06pratyush/openclaw-paper-reproducer/actions/workflows/tests.yml"><img src="https://github.com/06pratyush/openclaw-paper-reproducer/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <img src="https://img.shields.io/badge/OpenClaw-2026.12.17-e5484d" alt="OpenClaw 2026.12.17">
+  <img src="https://img.shields.io/badge/model-local,%20with%20Ollama-6e56cf" alt="A local model, with Ollama">
+  <img src="https://img.shields.io/badge/tested%20on-8%20GB%20GPU-76b900" alt="Tested on an 8 GB GPU">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-0969da" alt="MIT licence"></a>
+</p>
 
-The agents never decide what counts as success, or whether it worked. You confirm the result to check. A separate script re-runs the repaired code from a clean
-checkout with the network off, and that script writes the verdict.
+<p align="center">
+  <a href="#set-up">Set up</a> ·
+  <a href="#try-your-own-paper">Your own paper</a> ·
+  <a href="#results-so-far">Results</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-## How it works
+<p align="center">
+  <img src="assets/demo.svg" width="760" alt="The user writes: Reproduce resnet20 in step mode. The live view then lists eight steps. The first attempt fails, a person approves an edit, the second attempt works, and the result is 91.73, the same as in the paper.">
+  <br>
+  <sub>The live view of <a href="samples/resnet20-step-2/report.md">a real run</a>. The colours were added.</sub>
+</p>
 
+## What you get
+
+Research code gets old. Packages move on, an import breaks, a step is missing from the README. This project does the tedious part, and then tells you plainly what came out.
+
+- **You only send a link.** GitHub or arXiv. There is nothing to configure.
+- **All on your own computer.** The agents use a local model, and the paper's code runs in Docker. No API key, no cloud model.
+- **No agent decides the result.** Agents can only suggest things. A script runs the repaired code again, offline, and compares the numbers.
+- **You stay in charge.** You confirm which result is checked. In step mode, you also see every changed line before it runs.
+- **Nothing is hidden.** Every run leaves a report with each attempt, package and edit, also when it fails.
+
+## Set up
+
+You need
+
+- Linux, or Windows with WSL2
+- an NVIDIA GPU with at least 6 GB of memory
+- [Docker](https://docs.docker.com/engine/install/) with the [NVIDIA container toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), [Ollama](https://ollama.com/download), and Python 3.11 or newer
+- 40 GB of free disk space
+
+```bash
+git clone https://github.com/06pratyush/openclaw-paper-reproducer.git ~/openclaw-paper-reproducer
+cd ~/openclaw-paper-reproducer
+bash install.sh
+bash openclaw/run.sh chat
 ```
-you ── OpenClaw Gateway ── lead ──spawns── scout / reader / fixer / reporter
-              │                    (no shell, no file access)
-              │ plugin: 11 tools + the approval question
-              ▼
-        repro harness (Python) ── Ollama, unloaded while an experiment uses the GPU
-              │
-    ┌─────────┴──────────┐
- attempt container    check container
- network on           network off
-```
 
-1. **Pre-flight.** Does it fit this GPU, memory and disk? If not, it stops before downloading anything.
-2. **Scout** picks one result from the README or the paper, the command that gives it, and the words that the code prints
-   before the number. The harness checks that all of these really stand there. **You confirm the choice**, in both modes.
-3. **Reader** reads the repo and submits a Python version and package list.
-4. **Attempt.** The harness builds a container and runs the paper's command. For a paper from a link, it also sets a few variables: no Weights & Biases
-   login, no windows for plots, no output held back, and files saved with an old PyTorch may be loaded.
-5. **Fixer** reads the error and submits one fix. The harness adds what a small model cannot know: which versions of a package pip can still install, or what
-   a function of the installed version takes now. Steps 4 and 5 repeat, up to 6 attempts. Installs that fail have a limit of 6 of their own.
-6. **Check.** The harness runs the command again offline, 2 or 3 times, and compares the result with the claim.
-7. **Reporter** explains what happened. The numbers and the verdict come from the harness.
+`install.sh` first checks your computer, and says what is missing and how to get it. Then it downloads OpenClaw and a model that fits your GPU. It needs no root rights, and an OpenClaw that you already use stays as it is.
 
-The five [prepared papers](#prepared-papers) skip step 2, because their claims come with this repo.
+When the bottom of the chat says `gateway connected | idle`, type:
 
-| Mode | What you decide |
-| --- | --- |
-| `step` | The result to check, and every run. If the paper's code has to be edited, you see the error and every changed line first |
-| `auto` | Only the result to check. An edit that could change the result is refused, and the case ends as failed |
+> Reproduce sgc in auto mode.
 
-If you name no mode, it is `step`.
+`sgc` is the quickest of [five papers that come prepared](guide/using.md#prepared-papers). The first run downloads PyTorch, so give it time. After that, it took [a minute and a half](samples/README.md#prepared-papers) on a laptop.
 
-## Any paper
+**New to WSL, another GPU, Telegram, or no installer?** See [the setup guide](guide/setup.md).
 
-Send a GitHub link, or an arXiv link if the paper names its repo. Links to the paper on alphaXiv or Hugging Face work like arXiv's. Two together work too:
+## Try your own paper
 
-> Reproduce https://github.com/PetarV-/DGI in auto mode.
+> Reproduce https://github.com/PetarV-/DGI in step mode.
 
-You can also say what to check. A number and a command are the best help, and the scout then sees only these:
-
-> Reproduce https://github.com/chennnM/GCNII in auto mode. Check the 73.4 on Citeseer. The command is:
-> python -u train.py --data citeseer --layer 32 --hidden 256 --lamda 0.6 --dropout 0.7 --test
-
-Before anything runs, you are asked something like this:
+An agent looks for a result that can be checked. Before anything runs, you get a question like this:
 
 ```
 Code: github.com/PetarV-/DGI
@@ -66,198 +79,98 @@ Found in: PAPER.txt line 124, under 'Table 2: Summary of results in terms of cla
 Paper: Deep Graph Infomax
 ```
 
-**Read it before you allow it.** The scout is a small model, and it can pair a command with the wrong row of a table. The harness
-catches some of these mistakes, not all. If the scout insists on a claim that the harness does not trust, a line that starts with `Doubtful` says why. Check too that
-the paper's number and the words before the printed one mean the same kind of score, because accuracy is not macro F1. And check that the command trains for as long as the paper did: some
-examples stop after one epoch. If you deny it, you are asked what to check instead.
+**Read it before you allow it.** The agent is a small model, and the harness catches only some of its mistakes. Ask yourself:
 
-When it is over, you get a message like this. The harness drafts it. If the verdict or the measured number is missing from what the agent tells you, the plugin sends it back:
+1. Do the number and the command belong to the same experiment?
+2. Do both mean the same kind of score? Accuracy is not macro F1.
+3. Does the command train for as long as the paper did? Some examples stop after one epoch.
 
-> Reproduced: Simple and Deep Graph Convolutional Networks. The paper's result was confirmed: its code gives the claimed number, within the allowed gap.
-> Measured 85.4, claimed 85.5. That is 0.1 lower, and up to 0.86 higher or lower is allowed. The paper's code was not changed. The full report is in …
+If not, deny it, and you are asked what to check instead. **Deny** is preselected: press ↑ and Enter to allow.
 
-It can work when
+You can also say what to check from the start:
 
-- the code is Python, public on GitHub, and prints its result as a number
-- the README or the paper reports that number
-- one run takes less than 30 minutes on your GPU. The check then needs two more runs like it. To allow up to an hour for each, start with
-  `REPRO_RUN_MINUTES=60 bash openclaw/run.sh chat`
-- the data is in the repo, or the code downloads it by itself
+> Reproduce https://github.com/chennnM/GCNII in auto mode. Check the 73.4 on Citeseer. The command is:
+> python -u train.py --data citeseer --layer 32 --hidden 256 --lamda 0.6 --dropout 0.7 --test
 
-It cannot log in anywhere, accept a licence for a dataset, fetch Git submodules, or use more than one GPU. Many papers need one of
-these, or their code is too old to repair. Some need a package that pip can no longer get, such as DGL for the GPU. Then the case ends as failed or not attempted, with the reason.
+**It works when** the code is Python, public on GitHub, and prints a result that the README or the paper reports. The code has to get its data by itself, and one run must take less than 30 minutes on your GPU.
 
-Use step mode if the code is a few years old. In many small repos one script both trains and scores, and auto mode refuses every edit to such a file, even a
-right one. Step mode shows you the edit and asks.
+**It cannot** log in anywhere, accept a licence for a dataset, or use more than one GPU, and some old code is beyond repair. Then you are told so, with the reason. [More about the two modes and the limits](guide/using.md).
 
-The allowed gap is twice the ± that the authors give, or 1% of the number if that is more.
+## Results so far
 
-## What keeps the verdict honest
+The last official run of each paper, on a laptop with an 8 GB RTX 4060 and the model `qwen3.5:4b`. Click a verdict to see its record.
 
-- The claim, command, metric pattern and tolerance are frozen and hashed before the first run.
-- An agent can only suggest a claim. The number must stand in the README, the paper or your message, and only a person can confirm it.
-- Agents get no shell. They can only submit package names, a few harmless settings and small text edits, and the harness judges each one.
-- Only an edit that changes where a name is imported from passes by itself. Everything else needs you.
-- An approval covers one exact state of the case. Any change after it needs a new one.
-- An edit you refuse is not asked again, and the third refusal ends the case as failed.
-- An edit that contains the claimed number is refused.
-- For the prepared papers, large downloads are checked against a SHA-256 that is part of the claim, and the metric must appear exactly
-  once in the output. For any other paper, the last number after the confirmed words counts.
-- Better than claimed is still a miss.
-- A verdict closes the case. Starting another paper early is recorded as abandoned, not deleted.
-
-## Set up
-
-You need Linux or WSL2 with an NVIDIA GPU of at least 6 GB, [Docker](https://docs.docker.com/engine/install/)
-with the [NVIDIA container toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
-[Ollama](https://ollama.com/download), Python 3.11 or newer, and Node 26. Keep 40 GB of disk free: a PyTorch image takes about
-11 GB, though papers share most of it. On WSL, that means on your Windows drive. When that is full, WSL stops.
-
-In WSL, clone into your Linux home folder. OpenClaw refuses to load plugins from `/mnt/c`.
-
-```bash
-git clone https://github.com/06pratyush/openclaw-paper-reproducer.git ~/openclaw-paper-reproducer
-cd ~/openclaw-paper-reproducer
-npm install -g openclaw@2026.12.17 --allow-scripts=openclaw
-ollama pull qwen3.5:4b                 # 8 GB cards; see the table below for larger ones
-
-export PYTHONPATH=harness
-python3 -m repro doctor                # GPU, driver, Docker, Ollama
-python3 -m repro setup                 # picks the best model that fits, writes the OpenClaw config
-bash openclaw/run.sh chat              # starts OpenClaw and opens the chat
-```
-
-When the bottom of the chat says `gateway connected | idle`, type `Reproduce sgc in step mode.`, or send a link. In the old Windows console, paste it with a
-right-click, because Ctrl+V does nothing there. In Windows Terminal, Ctrl+V works. Approval questions
-appear in the chat. **Deny** is preselected: press ↑ and Enter to allow. A question that nobody answers within 10 minutes ends the
-case, and is never taken as a yes. Type `/new` before the next paper, because a long chat confuses a small model.
-
-Esc stops what is running, and `/exit` closes the chat and OpenClaw. Send the same message again to go on with the case.
-
-While a paper's code runs, the chat only says "running", which can take 30 minutes, and then again for the check. To see each step as it happens,
-and what the code prints, open a second terminal:
-
-```bash
-bash openclaw/run.sh watch
-```
-
-```
-hgcn-auto-20261223-062449
- 1. Claim found: 93.79, in README.md line 160, under 'Link prediction': Cora (Test ROC-AUC=93.79):
- 2. A person approved: Is this the right claim to check?
- 3. Environment chosen: Python 3.11 with numpy<1.24, scikit-learn, torch, torchvision, networkx<3, scipy
- 4. Attempt 1 failed: KeyError: 'DATAPATH'
- 5. Environment changed: DATAPATH=/work/data
-Attempt 2, 26 s: INFO:root:Epoch: 0505 lr: 0.01 train_loss: 0.3358 train_roc: 0.9948 train_ap: 0.9932 time: 0.0431s
-```
-
-For a prepared paper, auto mode asks nothing, so it also works in a script while `bash openclaw/run.sh gateway run` runs in another
-terminal:
-
-```bash
-bash openclaw/run.sh agent --agent lead --message "Reproduce sgc in auto mode."
-```
-
-This uses its own config in `~/.paper-reproducer/openclaw` and leaves your `~/.openclaw` alone.
-
-### Telegram (optional)
-
-Create a bot with [@BotFather](https://t.me/BotFather), then:
-
-```bash
-cp .env.example .env                   # fill in the bot token and your own numeric user ID
-python3 -m repro setup                 # should now say "telegram": "on"
-bash openclaw/run.sh gateway run
-```
-
-Write to your bot as you would in the terminal. Approval questions arrive there with buttons, and an edit is shown as a diff. Only
-your account can use the bot or approve, and the token stays in `.env`. This was tested against a stand-in for Telegram's server, with
-messages and button presses from the owner and from a stranger, but not yet with a real bot.
-
-| GPU memory | Model | Context |
-| --- | --- | --- |
-| 6 GB | `qwen3.5:4b` | 16K |
-| 8 GB | `qwen3.5:4b` | 32K |
-| 10 GB | `qwen3.5:9b` | 16K |
-| 12 to 16 GB | `qwen3.5:9b` | 32K |
-| 24 GB | `qwen3.6:27b` | 32K |
-| 32 GB and up | `qwen3.6:35b` | 32K |
-
-Only the 8 GB row was run on a real card of that size. `repro setup` checks the choice on yours, and steps down
-if part of the model does not fit.
-
-## Prepared papers
-
-| Name | Claim | Shows |
-| --- | --- | --- |
-| `sgc` | 81.0% on Cora | Environment repair, then training from scratch |
-| `whisper` | 4.26% word error rate | A notebook turned into a script |
-| `resnet20` | 91.73% on CIFAR-10 | The approval question, because the paper's script needs an edit |
-| `pygcn` | 81.5% on Cora | Code that runs but does not match the paper |
-| `slicegpt-6b7` | Perplexity 11.90 | Pre-flight refusing what an 8 GB card cannot run |
-
-The first run of `whisper` downloads 490 MB and that of `resnet20` 170 MB. CIFAR-10's server is slow, so allow 15 minutes.
-
-They were chosen to show different things, and tried by hand before any agent ran them, so the results are not a success rate.
-To prepare one yourself, write a claim file like [demos/sgc.json](demos/sgc.json). Then the command and the metric come from you,
-not from an agent.
-
-## Results
-
-Every official run, on an 8 GB laptop GPU with `qwen3.5:4b`.
-
-**Papers that came as a link.** The first runs showed faults in the harness. After those were fixed, all four papers were run once more:
-
-| Paper | First run | Second run, on improved code | Claimed |
+| Paper | Verdict | Measured | Claimed, and the allowed gap |
 | --- | --- | --- | --- |
-| `dgi` | Failed: the harness could not read the printed number | Reproduced: 81.79 | 82.3 ±1.2 |
-| `gcnii` | Reproduced: 85.0, after a wrong suggestion was denied | Reproduced: 85.4 | 85.5 ±0.86 |
-| `hgcn` | Reproduced: 93.98 | Reproduced: 93.985 | 93.79 ±0.938 |
-| `tcn` | Not attempted: no result to check was found | No result: OpenClaw stopped the long run, a fault of this project's plugin | 3.07 ±0.031 |
+| **Sent as a link** | | | |
+| `dgi` | [Reproduced](samples/dgi-auto-2/report.md) | 81.79 | 82.3 ±1.2 |
+| `gcnii` | [Reproduced](samples/gcnii-auto-3/report.md) | 85.4 | 85.5 ±0.86 |
+| `hgcn` | [Reproduced](samples/hgcn-auto-2/report.md) | 93.985 | 93.79 ±0.938 |
+| `dual-contrastive-learning` | [Reproduced](samples/dual-contrastive-learning-auto-2/report.md) | 92.31 | 92.40 ±0.924 |
+| `grace`, step mode | [Reproduced](samples/grace-step-2/report.md), but [the wrong score was compared](samples/grace-step-2/NOTE.md) | 82.9 | 83.2 ±1.0 |
+| `tcn` | [Did not match](samples/tcn-auto-4/report.md): better than the paper | 2.97 | 3.07 ±0.031 |
+| `s-vae` | [Did not match](samples/s-vae-pytorch-auto-2/report.md): the repo's example trains for one epoch only | -142.3 | -108.43 ±1.084 |
+| `graphmae` | [Failed](samples/graphmae-auto-2/report.md): a package that it asks for can no longer be built | none | 84.2 ±0.84 |
+| **Prepared by us** | | | |
+| `sgc` | [Reproduced](samples/sgc-auto/report.md) | 81.03 | 81.0 ±0.5 |
+| `whisper` | [Reproduced](samples/whisper-auto-2/report.md) | 4.28 | 4.26 ±0.1 |
+| `resnet20`, step mode | [Reproduced](samples/resnet20-step-2/report.md) | 91.73 | 91.73 ±0.1 |
+| `pygcn` | [Did not match](samples/pygcn-auto/report.md): better than the paper | 82.97 | 81.5 ±0.5 |
+| `slicegpt-6b7` | [Not attempted](samples/slicegpt-6b7-auto/report.md): too large for this GPU | none | 11.90 ±0.12 |
 
-The harness had been developed on `hgcn`, and was changed because of the other three before their second run. So the second runs show that those faults are
-gone, and little about papers that nobody has tried.
+Better than the paper is still a miss, because then the paper's number is not the one that the code gives.
 
-**New papers, picked by a rule.** So three more were picked by a rule that was [published before they ran](samples/README.md#papers-picked-by-a-rule). Each got
-one try. The scout's own suggestion was wrong twice and missing once, so each time the scout was told once what to check:
+**These results are no success rate.** Please keep in mind:
 
-| Paper | Verdict | Measured | Claimed |
-| --- | --- | --- | --- |
-| `graphmae` | Failed: a package it asks for can no longer be built | none | 84.2 ±0.84 |
-| `s-vae` | Did not match. The repo's example trains for one epoch only | -142.3 | -108.43 ±1.084 |
-| `dual-contrastive-learning` | Reproduced, at the first attempt | 92.31 | 92.40 ±0.924 |
+- **Many papers needed more than one run.** Some runs failed because of faults in this project, which were then fixed. Others ended because the agent's suggestion was wrong and was turned down.
+- **Most papers were our choice.** The prepared ones were picked to show different outcomes, and this project was improved with the help of most others. Only `graphmae`, `s-vae` and `dual-contrastive-learning` were new to it, [picked by a rule](samples/README.md#papers-picked-by-a-rule). Three are too few to say how often it works.
+- **An AI answered the question for most links.** Claude, which helped to build this project, confirmed what to check for every link except GRACE. For `s-vae`, that yes was wrong. The author answered for GRACE and `resnet20`.
+- **GRACE compared two different scores,** the paper's accuracy with macro F1. The accuracy of the same two runs is 84.08, which is within the gap too. The harness did not warn then, and does now.
 
-After these, `tcn` was run once more, because its second run had been cut off. It did not match: a loss of 2.97, claimed 3.07 ±0.031. That is better than the paper, and still a miss.
+[All 28 records, and what went wrong in each](samples/README.md).
 
-In all these runs of papers from a link Claude, and not a person, answered the claim question. The harness was changed again after them, because of what they showed.
+## How it works
 
-**One more paper, run by the author.** [GRACE](samples/README.md#grace-run-by-the-author) took two runs in step mode. The first ended early, because the scout wrote 0.832 for the paper's 83.2.
-The second ended as reproduced, but it had compared the paper's accuracy with macro F1. The right score of the same two offline runs is 84.08, claimed 83.2 ±1.0, so it is within the gap as
-well. The harness did not catch either mistake then, and does now.
-
-**Prepared papers**, in auto mode unless it says step mode:
-
-| Paper | Verdict | Measured | Claimed |
-| --- | --- | --- | --- |
-| `sgc` | Reproduced | 81.03 | 81.0 ±0.5 |
-| `pygcn` | Did not match | 82.97 | 81.5 ±0.5 |
-| `resnet20` | Failed, because auto mode refuses the edit it needs | none | 91.73 ±0.1 |
-| `resnet20`, step mode, first run | Failed: the person said no to the final check | none | 91.73 ±0.1 |
-| `resnet20`, step mode, second run | Reproduced, after a person approved the edit | 91.73 | 91.73 ±0.1 |
-| `slicegpt-6b7` | Not attempted, because it does not fit the GPU | none | 11.90 ±0.12 |
-| `whisper`, first run | Failed: out of attempts, one package short | none | 4.26 ±0.1 |
-| `whisper`, second run, on improved code | Reproduced | 4.28 | 4.26 ±0.1 |
-
-In the two step mode runs the author of this project answered every question, and not Claude.
-
-[samples/](samples/README.md) has the full record of each run and what these results do and do not show.
-
-## Tests
-
-```bash
-bash tests/run.sh           # rules and flow, no GPU or Docker needed
-python3 bench/run.py        # can your local model do the agents' jobs?
+```mermaid
+flowchart TD
+    link(["You send a link"]):::you --> scout["Scout finds a result to check"]:::agent
+    scout --> confirm(["You confirm it, or say what to check"]):::you
+    confirm --> reader["Reader works out the packages"]:::agent
+    reader --> run["Harness runs the code in a container"]:::script
+    run -- "it crashes" --> fixer["Fixer suggests one repair"]:::agent
+    fixer --> allow(["You decide, if it edits the code"]):::you
+    allow --> run
+    run -- "it works" --> check["Harness runs it again, offline, and compares"]:::script
+    check --> verdict["Verdict and report"]:::script
+    classDef you fill:#0969da,stroke:#0969da,color:#ffffff
+    classDef agent fill:#6e56cf,stroke:#6e56cf,color:#ffffff
+    classDef script fill:#1a7f37,stroke:#1a7f37,color:#ffffff
 ```
+
+**Blue is you. Purple is an agent,** which can only suggest things. A fourth one, the lead, talks to you and sends the others out, and a fifth explains the result. **Green is the harness,** a plain Python script. It checks every suggestion, and only it can write the verdict.
+
+- **The goal cannot move.** The result, the command and the allowed gap are frozen before the first run. The gap is twice the ± that the authors give, or 1% of the number if that is more.
+- **Agents have no shell and cannot open files themselves.** They submit package names, a few harmless settings and small text edits. The harness judges each one.
+- **Edits to the paper's code need your yes,** except one that only changes where a name is imported from. Auto mode asks nobody, so it refuses every other edit.
+- **No result disappears.** Starting another paper early is recorded as abandoned, not deleted.
+
+[Every step and every rule](guide/how-it-works.md).
+
+## For OpenClaw builders
+
+This is one plugin, five agents and a small model that needs clear guidance. Some of it may save you time in your own project:
+
+- **Ask a person before a tool runs.** The plugin puts an approval question in front of a tool call, and the answer counts only for exactly what was shown. See `before_tool_call` in [`plugin/index.ts`](plugin/index.ts).
+- **Let a tool run for longer than 15 minutes.** OpenClaw takes a tool that says nothing for that long for a stuck one, and stops it. Calling `onUpdate` once a minute prevents that.
+- **Put the next step last in a tool's answer.** We replayed one real moment again and again. The small model said nothing to the user in 12 of 24 tries. With the instruction at the end it was 2 of 24, and with "the user is waiting for it" added, 0 of 30.
+- **Catch the silence that is left.** An agent can answer `NO_REPLY`, and then the user sees nothing. The plugin notices, and reminds the agent once.
+- **Leave the user's own OpenClaw alone.** [`openclaw/run.sh`](openclaw/run.sh) keeps this project's config and state in its own folder.
+
+## Contributing
+
+You can help without writing code: **run a paper that you know, and [tell us what came out](https://github.com/06pratyush/openclaw-paper-reproducer/issues/new?template=paper-report.yml).** Failed runs are the most useful ones. So are other GPUs, because only an 8 GB card has been tried so far.
+
+Found a fault, or want to change something? [CONTRIBUTING.md](CONTRIBUTING.md) shows how. And if this project is useful to you, a star helps others to find it.
 
 ## Licence
 

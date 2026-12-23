@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 387" width="800" height="387" role="img" aria-labelledby="t d">
+<title id="t">One message, and what happens after it</title>
+<desc id="d">The user writes: Reproduce resnet20 in step mode. Then the live view lists these steps. 1. Environment chosen: Python 3.11 with torch, torchvision. 2. A person approved: Attempt 1: resnet20. 3. Attempt 1 failed: KeyError: &#x27;epoch&#x27;. 4. Edit to trainer.py proposed: trainer.py runs the evaluation. 5. A person approved: Edit the paper&#x27;s code, then run it. 6. Attempt 2 ran cleanly. 7. A person approved: Run the final check. 8. Reproduced. Measured 91.73, claimed 91.73. That is the same, and up to 0.1 higher or lower is allowed..</desc>
+<style>
+text { font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+.say { font: 600 16px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+/* Every line can be read from the start, and lights up in its turn. */
+.l { animation: in .4s ease-out both; }
+@keyframes in { from { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .l { animation: none; } }
+</style>
+<rect x="472" y="6" width="312" height="44" rx="14" fill="#0969da"/>
+<text class="say" x="628.0" y="34" text-anchor="middle" fill="#fff">Reproduce resnet20 in step mode.</text>
+<rect x="1" y="66" width="798" height="320" rx="10" fill="#0d1117" stroke="#30363d"/>
+<circle cx="24" cy="87" r="6" fill="#ff5f57"/><circle cx="44" cy="87" r="6" fill="#febc2e"/><circle cx="64" cy="87" r="6" fill="#28c840"/>
+<text x="400.0" y="92" text-anchor="middle" fill="#8b949e">bash openclaw/run.sh watch</text>
+<path d="M1 108h798" stroke="#30363d"/>
+<text x="26" y="133" fill="#e6edf3" font-weight="700">resnet20-step-20261223-150037</text>
+<text class="l" style="animation-delay:0.6s" y="158"><tspan x="34" fill="#8b949e">1.</tspan><tspan x="66" fill="#e6edf3">Environment chosen: Python 3.11 with torch, torchvision</tspan></text>
+<text class="l" style="animation-delay:1.2s" y="183"><tspan x="34" fill="#8b949e">2.</tspan><tspan x="66" fill="#79c0ff">A person approved: Attempt 1: resnet20</tspan></text>
+<text class="l" style="animation-delay:1.8s" y="208"><tspan x="34" fill="#8b949e">3.</tspan><tspan x="66" fill="#ff7b72">Attempt 1 failed: KeyError: &#x27;epoch&#x27;</tspan></text>
+<text class="l" style="animation-delay:2.4s" y="233"><tspan x="34" fill="#8b949e">4.</tspan><tspan x="66" fill="#e3b341">Edit to trainer.py proposed: trainer.py runs the evaluation</tspan></text>
+<text class="l" style="animation-delay:3.0s" y="258"><tspan x="34" fill="#8b949e">5.</tspan><tspan x="66" fill="#79c0ff">A person approved: Edit the paper&#x27;s code, then run it</tspan></text>
+<text class="l" style="animation-delay:3.6s" y="283"><tspan x="34" fill="#8b949e">6.</tspan><tspan x="66" fill="#e6edf3">Attempt 2 ran cleanly</tspan></text>
+<text class="l" style="animation-delay:4.2s" y="308"><tspan x="34" fill="#8b949e">7.</tspan><tspan x="66" fill="#79c0ff">A person approved: Run the final check</tspan></text>
+<text class="l" style="animation-delay:4.8s" y="333"><tspan x="34" fill="#8b949e">8.</tspan><tspan x="66" fill="#3fb950" font-weight="700">Reproduced. Measured 91.73, claimed 91.73. That is the same, and up to 0.1 higher</tspan></text>
+<text class="l" style="animation-delay:4.8s" y="358"><tspan x="66" fill="#3fb950" font-weight="700">or lower is allowed.</tspan></text>
+</svg>

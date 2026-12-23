@@ -151,7 +151,7 @@ flowchart TD
 
 - **The goal cannot move.** The result, the command and the allowed gap are frozen before the first run. The gap is twice the ± that the authors give, or 1% of the number if that is more.
 - **Agents have no shell and cannot open files themselves.** They submit package names, a few harmless settings and small text edits. The harness judges each one.
-- **Edits to the paper's code need your yes,** except one that only changes where a name is imported from. Auto mode asks nobody, so it refuses every other edit.
+- **Edits to the paper's code need your yes,** except one that only changes where a name is imported from. Auto mode does not ask about edits, so it refuses every other one.
 - **No result disappears.** Starting another paper early is recorded as abandoned, not deleted.
 
 [Every step and every rule](guide/how-it-works.md).

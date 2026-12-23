@@ -25,7 +25,7 @@ If the agents' model and an experiment do not fit on the GPU together, the model
 **Agents can do very little**
 
 - They get no shell. They can only submit package names, a few harmless settings and small text edits, and the harness judges each one.
-- Only an edit that changes where a name is imported from passes by itself. Everything else needs you. Auto mode asks nobody, so it refuses everything else.
+- Only an edit that changes where a name is imported from passes by itself. Everything else needs you. Auto mode does not ask about edits, so it refuses the rest.
 - An edit that contains the claimed number is refused.
 - The paper's code runs in a container without root rights, and the final check has no network.
 

@@ -27,4 +27,4 @@ jobs:
       - name: Style
         run: pip install --quiet ruff==0.12.12 && ruff check
       - name: Shell scripts
-        run: bash -n install.sh openclaw/run.sh tests/run.sh
+        run: for file in install.sh openclaw/run.sh tests/run.sh; do bash -n "$file"; done

@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="760" alt="The user writes: Reproduce resnet20 in step mode. The live view then lists eight steps. The first attempt fails, a person approves an edit, the second attempt works, and the result is 91.73, the same as in the paper.">
+  <img src="assets/demo.svg" width="760" alt="The user writes: Reproduce resnet20 in step mode. The live view then lists eight steps. The first attempt fails, a person approves an edit, the second attempt works, and the result is 91.73, the same as the README of the code claims.">
   <br>
   <sub>The live view of <a href="samples/resnet20-step-2/report.md">a real run</a>. The colours were added.</sub>
 </p>

@@ -1,0 +1,30 @@
+name: Something is broken
+description: The setup, the chat or a run did not do what it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you typed, what you expected, and what you saw. Copy the text of an error instead of a picture, if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Your computer
+      description: "The output of this command, from the project's folder: `PYTHONPATH=harness python3 -m repro doctor`"
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: events
+    attributes:
+      label: The run, if there was one
+      description: The last 20 lines of `~/.paper-reproducer/runs/<your run>/case/attempts.jsonl`. You can delete the `uuid` in it, which identifies your card.
+      render: json
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `git log --oneline -1` in the project's folder.

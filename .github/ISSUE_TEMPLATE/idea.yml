@@ -1,0 +1,21 @@
+name: An idea
+description: Something that would make this more useful.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What did you want to do?
+      description: The situation, before the solution. For example a kind of paper that does not work.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+  - type: checkboxes
+    id: self
+    attributes:
+      label: Would you like to build it?
+      options:
+        - label: Yes, I can open a pull request

@@ -1,0 +1,57 @@
+name: I tried a paper
+description: Tell us what came out, good or bad. No code needed.
+title: "[paper] "
+labels: [paper-report]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you! Failed runs help as much as good ones.
+  - type: input
+    id: link
+    attributes:
+      label: Which paper?
+      description: The link that you sent.
+      placeholder: https://github.com/...
+    validations:
+      required: true
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: What was the verdict?
+      options:
+        - Reproduced
+        - Did not match
+        - Failed
+        - Not attempted
+        - It never got to a verdict
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: Which GPU, and how much memory does it have?
+      placeholder: RTX 3060, 12 GB
+    validations:
+      required: true
+  - type: dropdown
+    id: right
+    attributes:
+      label: Was it the right result to check?
+      description: The number, the command and the kind of score belong together.
+      options:
+        - "Yes"
+        - "No, but I only saw that later"
+        - "The first suggestion was wrong, so I said what to check"
+        - "I am not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The report
+      description: Paste the text of `~/.paper-reproducer/runs/<your run>/case/report.md`. Read it first. If there is none, paste the last lines of the chat.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: What surprised you, what was unclear, what you would change.

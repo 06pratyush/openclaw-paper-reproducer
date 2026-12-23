@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Help with OpenClaw itself
+    url: https://community.openclaw.ai
+    about: For questions about OpenClaw that have nothing to do with this project.
+  - name: How to use this project
+    url: https://github.com/06pratyush/openclaw-paper-reproducer/blob/main/guide/using.md
+    about: Modes, links, questions and verdicts, explained.

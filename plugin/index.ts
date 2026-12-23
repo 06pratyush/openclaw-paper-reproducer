@@ -16,7 +16,7 @@ const describe = (papers: string[]): Record<string, Tool> => ({
     description: "Open a case for one paper. Checks first whether this machine can run it.",
     properties: {
       paper: text(
-        `The GitHub or arXiv link from the user's message, copied exactly, or both if they sent both. Only these papers also work by name: ${papers.join(", ")}`,
+        `The link from the user's message, copied exactly: GitHub, arXiv, or a page about an arXiv paper. Both if they sent two. Only these papers also work by name: ${papers.join(", ")}`,
       ),
       mode: { type: "string", enum: ["step", "auto"], description: "step asks a person before each run; auto does not" },
       wanted: text("Only if the user named a result, number or command to check: their words, copied exactly"),
@@ -156,8 +156,12 @@ export default definePluginEntry({
               if (name === "status" && agent === "lead") return reply(await harness("brief", { wait: true }, signal));
               if (name === "start") {
                 const chat = said.get(session);
+                const asked = !chat?.used;
                 if (chat) chat.used = true;
-                return reply(await harness("start", { ...(params as object), said: chat?.words.join("\n") ?? "" }, signal));
+                const opened = await harness("start", { ...(params as object), said: chat?.words.join("\n") ?? "", asked }, signal);
+                // No case was opened, so what the user wrote still counts when they send a better link.
+                if (chat && asked && ["rejected", "error"].includes(opened.status)) chat.used = false;
+                return reply(opened);
               }
               return reply(await harness(name, params, signal));
             } finally {

@@ -5,6 +5,7 @@ import os
 import random
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -14,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from repro import case as cases
-from repro import container, downloads, envspec, gpu, guard, imports, notebook, profiles, runs, setup, tools, verdict, watch
+from repro import container, downloads, envspec, gpu, guard, imports, notebook, profiles, pypi, runs, setup, tools, verdict, watch
 from repro import report as reports
 from repro.case import Case, changes, check_claim
 
@@ -179,6 +180,13 @@ class Environment(unittest.TestCase):
         text = envspec.dockerfile({**SPEC, "apt": ["ffmpeg"]})
         self.assertLess(text.index("torch==2.8.0"), text.index("ffmpeg"))
 
+    def test_graph_packages_come_ready_made_for_the_installed_pytorch(self):
+        page = "-f https://data.pyg.org/whl/$(sed -n 's/^torch==/torch-/p' /tmp/torch.txt).html"
+        for pip, wanted in ((["torch", "torch-scatter"], True), (["torch==2.8.0", "torch_sparse>=0.6"], True), (["torch", "pyg-lib"], True),
+                            (["torch", "torch-geometric"], False), (["torch-scatter"], False), (["torch", "torch-scatter-x"], False)):
+            text = envspec.dockerfile({"python": "3.11", "pip": pip, "torch_index": "cu128"})
+            self.assertEqual(page in text, wanted, pip)
+
     def test_old_pip_is_replaced_before_it_can_break_an_install(self):
         def first_install(python):
             return next(x for x in envspec.dockerfile({**SPEC, "python": python}).splitlines() if "pip install" in x)
@@ -271,7 +279,8 @@ class Setup:
         self.source, self.commit, self.calls = source, git("rev-parse", "HEAD"), []
         built = mock.patch.object(container, "build", lambda text, log, timeout_s=0: (log.write_text(""), ("tag", container.Result(0, "")))[1])
         listed = mock.patch.object(container, "packages", lambda tag: ["numpy==1.26.4", "torch==2.8.0+cu128"])
-        for patch in (built, listed):
+        asked = mock.patch.multiple(container, met=lambda tag, rules: [], takes=lambda tag, places: "")
+        for patch in (built, listed, asked):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -469,7 +478,13 @@ class Flow(Setup, unittest.TestCase):
             self.assertEqual(runs.attempt(case, self.docker(code=1))["number"], number + 1)
             with self.assertRaisesRegex(RuntimeError, "nothing has changed|closed: failed"):
                 runs.attempt(case, self.docker())
-        self.assertIn("no clean run after 6 attempts", case.result()["reason"])
+        self.assertEqual(case.result()["reason"], "no clean run after 6 attempts and 0 s")
+        reports.write(case, "It never ran.")
+        case.make_current()
+        with mock.patch.dict(os.environ, {"REPRO_HOME": str(self.home)}):
+            told = tools.call("brief", {})
+        self.assertEqual(told["must_say"], ["Failed", "no clean run after 6 attempts and 0 s"])
+        self.assertTrue(all(part.lower() in told["do"].lower() for part in told["must_say"]))
 
     def test_a_variable_of_the_papers_own_code_gets_a_folder_of_the_repo(self):
         (self.source / "eval.py").write_text("import os\nprint(os.environ['DATAPATH'], os.getenv('LD_X'))\n")
@@ -557,6 +572,46 @@ class Report(unittest.TestCase):
                   "#6 ERROR: process \"pip\" failed\n > [3/4] RUN pip\n1.3 ERROR: x\nDockerfile:3\n  3 | >>> RUN pip install a\n")
         self.assertEqual(reports.install_errors(output), "ERROR: Cannot install a\n  a needs c")
         self.assertEqual(reports.install_errors("no route to host"), "no route to host")
+
+    def test_a_failed_build_names_the_package_and_what_helps(self):
+        output = ("#6 1.7 Collecting numpy\n#6 3.1 Collecting pyyaml==5.4.1\n#6 3.2   Downloading PyYAML-5.4.1.tar.gz (175 kB)\n"
+                  "#6 6.4   error: subprocess-exited-with-error\n#6 6.4       AttributeError: 'build_ext' object has no attribute 'cython_sources'\n")
+        told = reports.install_errors(output)
+        self.assertEqual(reports.error_line(told), "pip could not build pyyaml==5.4.1, and there is no ready-made file of it for this Python")
+        self.assertIn("Choose another version of it, or an older Python", reports.error_chain(told)[0])
+        self.assertIn("cython_sources", reports.error_chain(told)[1])
+        for missing in ("error: command 'gcc' failed: No such file or directory", "unable to execute 'x86_64-linux-gnu-gcc': No such file or directory",
+                        "No CMAKE_CXX_COMPILER could be found."):
+            # Wheels are built after everything has been collected, so the last package collected is not the one.
+            output = ("#6 1.0 Collecting a\n#6 2.0 Collecting b\n#6 3.0   Building wheel for a (setup.py): finished with status 'error'\n"
+                      f"#6 3.1   error: subprocess-exited-with-error\n#6 3.2       {missing}\n")
+            first = reports.install_errors(output).splitlines()[0]
+            self.assertTrue(first.startswith("pip could not build a, ") and "build-essential" in first, first)
+
+    def test_a_failed_build_says_which_versions_need_none(self):
+        def ask(url):
+            made = {"https://pypi.org/pypi/pyyaml/json": {
+                        "5.4.1": ["PyYAML-5.4.1.tar.gz", "PyYAML-5.4.1-cp39-cp39-manylinux1_x86_64.whl", "PyYAML-5.4.1-cp39-cp39-win_amd64.whl"],
+                        "6.0rc1": ["PyYAML-6.0rc1-cp311-cp311-manylinux1_x86_64.whl"], "5.10": ["PyYAML-5.10-cp311-cp311-musllinux_1_1_x86_64.whl"],
+                        "6.0.1": ["PyYAML-6.0.1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"], "6.0.10": ["pyyaml-6.0.10-cp310-abi3-manylinux_2_17_x86_64.whl"],
+                        "6.0.9": ["pyyaml-6.0.9-py3-none-any.whl"]},
+                    "https://pypi.org/pypi/torch-scatter/json": {"2.1.2": ["torch_scatter-2.1.2.tar.gz"]}}.get(url)
+            if made is None:
+                raise ConnectionError(url)
+            return json.dumps({"releases": {version: [{"filename": file} for file in files] for version, files in made.items()}})
+        with mock.patch.object(pypi.platform, "machine", lambda: "x86_64"):
+            self.assertEqual(pypi.ready_made("pyyaml", "5.4.1", "3.11", ask), "For Python 3.11, the closest ready-made version is pyyaml==6.0.1, and the newest is "
+                             "6.0.10. pyyaml==5.4.1 itself is ready-made for Python 3.9")
+            self.assertEqual(pypi.ready_made("pyyaml", "7.0", "3.11", ask), "For Python 3.11, the closest ready-made version is pyyaml==6.0.10")
+            self.assertEqual(pypi.ready_made("torch-scatter", "2.1.2", "3.11", ask), "No version of torch-scatter is ready-made for Python 3.11")
+        for package in ("no-such-package", "x/../y", ""):
+            self.assertEqual(pypi.ready_made(package, "1.0", "3.11", ask), "")
+        output = ("#6 1.0 Collecting numpy==1.16.4\n#6 1.1   Using cached numpy-1.16.4.zip (5.1 MB)\n#6 1.2 Collecting torch_scatter\n"
+                  "#6 1.3   Downloading https://x.org/a/torch_scatter-2.1.2.tar.gz (108 kB)\n#6 2.0   Building wheel for numpy (setup.py): finished with status 'error'\n"
+                  "#6 2.1   error: subprocess-exited-with-error\n#6 3.0   Building wheel for torch_scatter (setup.py): finished with status 'error'\n")
+        told = reports.install_errors(output, lambda package, version: f"Take another {package} than {version}").splitlines()
+        self.assertEqual([line.split(". ")[1] for line in told[:2]], ["Take another numpy than 1.16.4", "Take another torch-scatter than 2.1.2"])
+        self.assertEqual(len(reports.error_chain("\n".join(told))), 2)
 
     def test_keeps_the_cause_of_a_chained_error(self):
         output = "OSError: libnvrtc.so.13: not found\n\nThe above exception was the direct cause\n" + "  File x\n" * 900 + "OSError: no y.so\n"
@@ -805,6 +860,57 @@ class Crash(ToolSetup, unittest.TestCase):
         self.assertEqual(case.result(), None)
         self.assertEqual(runs.propose_edit(case, *elsewhere)["status"], "refused")
 
+    def test_a_call_over_several_lines_counts_as_one_place(self):
+        text = "def load(path):\n    return data(\n        path,\n        fix())\n\nif (a and\n        b):\n    x = 1; y = 2\n"
+        for line, lines in ((1, [1]), (2, [2, 3, 4]), (4, [2, 3, 4]), (6, [6, 7]), (8, [8]), (5, [5])):
+            self.assertEqual(list(guard.statement(text, line)), lines, line)
+        self.assertEqual(list(guard.statement("def (", 3)), [3])
+        for new, hit in (("a(\n    b,\n    c=c)", True), ("a(\n    b,\n    d,\n    c)", True), ("x = 1\na(\n    b,\n    c)", False), ("a(\n    b,\n    c)\nx = 1", False)):
+            self.assertIs(guard.touches("a(\n    b,\n    c)", new, 5, range(5, 8)), hit, new)
+
+        call = "y = f(a, [1,\n  2], k=g(3))\n"
+        for new, lost in (("y = f(a, k=g(3))\n", ["[1,\n  2]", "2"][:1]), ("y = f(a, [1, 2], j=g(3))\n", []), ("y = f(a, [1, 2])\n", ["g(3)", "3"]), ("y = f(\n", ["a", "[1,\n  2]", "g(3)", "3"])):
+            self.assertEqual(guard.left_out(call, 1, call, new), lost, new)
+
+        (self.source / "eval.py").write_text("import numpy as np\nfrom lib import data\nprint('score', data(\n    'x',\n    fix()))\n")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "y"], cwd=self.source, check=True)
+        self.commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.source, capture_output=True, text=True).stdout.strip()
+        case = self.current("step")
+        runs.decide(case, case.gate("attempt")["hash"], "allow")
+        runs.attempt(case, self.docker(code=1, output='  File "/work/eval.py", line 3, in <module>\n    print(\'score\', data(\n  File "/usr/lib/python3.12/site-packages/lib/data.py", '
+                                                      "line 9, in data\n    split.lower()\nAttributeError: no attribute 'lower'\n"))
+        with mock.patch.object(container, "takes", lambda tag, places: f"asked about {places}"):
+            last = tools.call("status", {})["last_attempt"]
+        self.assertEqual(last["called_from"], "eval.py line 3 to 5:\nprint('score', data(\n    'x',\n    fix()))")
+        self.assertEqual(last["takes"], "asked about [('/usr/lib/python3.12/site-packages/lib/data.py', 9)]")
+        self.assertIn("the installed package lib, ", last["failed_at"])
+        self.assertIn("correct that call", last["failed_at"])
+        self.assertNotIn("takes", tools.call("status", {})["last_attempt"])  # Docker did not answer.
+        with mock.patch.object(container, "takes", lambda *_: "data(x, split='public', transform=None)"):
+            got = runs.propose_edit(case, "eval.py", "    'x',\n    fix()))", "    'x'))")
+        self.assertEqual((got["status"], got["problems"]), ("rejected", ["this edit leaves out fix(), so the paper's code would compute something else"]))
+        self.assertIn("as in name=fix(). The installed version is data(x, split='public', transform=None).", got["do"])
+        self.assertEqual(runs.propose_edit(case, "eval.py", "    fix()))", "    transform=fix()))")["status"], "waiting")
+        self.assertIn("AttributeError: no attribute 'lower' (eval.py line 3)\n", case.gate("attempt")["text"])
+
+    def test_what_an_installed_function_takes(self):
+        file = self.source / "lib.py"
+        file.write_text("def wrap(*args, **kw):\n    return data(*args)\n\nclass Data:\n    def __init__(self, root, split='public', *, transform=None):\n        split.lower()\n")
+        for lines, said in (((2, 6), "lib.py: __init__(self, root, split='public', *, transform=None)"), ((2,), ""), ((4,), "")):
+            done = subprocess.run([sys.executable, "-c", container.TAKES, *(x for n in lines for x in (str(file), str(n)))], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout.strip().removeprefix(f"{file.parent}/")), (0, said), done.stderr)
+
+    def test_packages_that_fit_already_are_not_installed_again(self):
+        case = self.current()
+        case.set_environment({"python": "3.11", "pip": ["torch", "lib", "old<2"]})
+        runs.attempt(case, self.docker(code=1, output=self.OUTPUT))
+        with mock.patch.object(container, "met", lambda tag, rules: ["lib 2.7.0"] if rules == ["lib>=2.4"] else ["old 1.5"] if rules == ["old>=1"] else []):
+            got = runs.propose_environment(case, {"pip": ["old<2", "torch", "lib>=2.4"]})
+            self.assertEqual(got["status"], "rejected")
+            self.assertIn("lib 2.7.0 is installed already and fits lib>=2.4", got["problems"][0])
+            for other in ({"pip": ["torch", "lib>=2.4"]}, {"pip": ["torch", "lib", "old>=1"]}, {"pip": ["torch", "lib==1.5", "old<2"]}, {"pip": ["torch", "lib>=2.4", "old<2"], "python": "3.10"}):
+                self.assertIsNone(runs._changes_nothing(case, {**case.environment(), **other}), other)
+
     def test_a_crash_in_a_package_or_in_a_file_that_the_run_wrote(self):
         for last_frame in ('  File "/usr/lib/numpy/core.py", line 3, in f\n    return 1\n', '  File "/work/made.py", line 1, in f\n    x = 1\n'):
             case = self.current()
@@ -976,6 +1082,12 @@ class Execute(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             got = container.execute([sys.executable, "-c", "import time; print('hi', flush=True); time.sleep(30)"], 1.5, Path(folder) / "log")
         self.assertEqual((got.ok, got.problem, got.output.strip()), (False, "stopped after 2s", "hi"))
+
+    def test_a_container_is_removed_even_if_it_was_only_just_created(self):
+        import sys
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(container.subprocess, "run") as docker:
+            container.execute([sys.executable, "-c", "import time; time.sleep(30)"], 0.5, Path(folder) / "log", name="repro-x")
+        self.assertEqual([call.args[0] for call in docker.call_args_list], [["docker", "rm", "-f", "repro-x"]] * 2)
 
 
 if __name__ == "__main__":

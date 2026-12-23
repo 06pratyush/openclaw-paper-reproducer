@@ -1,0 +1,20 @@
+{
+  "case": "s-vae-pytorch-auto-20261223-074108",
+  "verdict": "not_attempted",
+  "reason": "nothing to check was found: The repo only implements basic VAE training/reconstruction on MNIST, not the semi-supervised K-NN classification or M1+M2 model from Table 3",
+  "claim": {
+    "id": "s-vae-pytorch",
+    "open": true,
+    "repo": "https://github.com/nicola-decao/s-vae-pytorch",
+    "commit": "671c46c0772a2c92a602252311864c48c816bc44",
+    "paper": "https://arxiv.org/abs/1804.00891",
+    "title": "Hyperspherical Variational Auto-Encoders",
+    "wanted": "",
+    "mode": "auto"
+  },
+  "environment": null,
+  "patches": [],
+  "attempts": 0,
+  "attempt_seconds": 0,
+  "ask": true
+}

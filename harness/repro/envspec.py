@@ -23,6 +23,8 @@ IN_REPO = re.compile(r"/work(/(?!\.\.?(/|$))[\w.-]+)*/?")
 FIRST_TORCH = {"cu118": 0, "cu126": 6, "cu128": 7}
 # What code from the time of an old PyTorch still needs. Later versions dropped names that it uses.
 STILL_OLD = {"numpy": "numpy<1.24", "networkx": "networkx<3"}
+# Code for graphs often needs these. PyPI has only their source, and PyG's own page has them ready-made for each PyTorch.
+GRAPH_PACKAGES = re.compile(r"(torch[-_](scatter|sparse|cluster|spline[-_]conv)|pyg[-_]lib)(?![A-Za-z0-9._-])", re.I)
 FIELDS = {"python", "pip", "apt", "env", "torch_index"}
 _VERSION = r"(==|>=|<=|~=|<|>|!=)[A-Za-z0-9.*+!]+"
 PIP = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?({_VERSION}(,{_VERSION})*)?")
@@ -123,8 +125,10 @@ def dockerfile(spec: dict) -> str:
     if spec.get("pip"):
         # All in one layer, so one change installs all of them again. The mount keeps their downloads between
         # builds, outside the image. PyTorch is not kept twice: it is already in its own layer.
+        ready = "$(sed -n 's/^torch==/torch-/p' /tmp/torch.txt)"
+        page = f"-f https://data.pyg.org/whl/{ready}.html " if torch and any(map(GRAPH_PACKAGES.match, spec["pip"])) else ""
         lines.append(f"RUN --mount=type=cache,id=paper-reproducer-pip,target=/root/.cache/pip {hold if torch else ''}"
-                     f"pip install {held if torch else ''}--extra-index-url {index} {_quoted(spec['pip'])}")
+                     f"pip install {held if torch else ''}--extra-index-url {index} {page}{_quoted(spec['pip'])}")
     lines += [f'ENV {k}="{v}"' for k, v in sorted(spec.get("env", {}).items())]
     # The repo is mounted at run time and never copied, so no build step can change it.
     # The container's user has no name in the image, and PyTorch among others asks for one.

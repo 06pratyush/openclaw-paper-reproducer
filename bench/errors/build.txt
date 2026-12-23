@@ -1,0 +1,76 @@
+pip could not build pyyaml==5.4.1, and there is no ready-made file of it for this Python. For Python 3.11, the closest ready-made version is pyyaml==6.0, and the newest is 6.0.5. pyyaml==5.4.1 itself is ready-made for Python 3.8, 3.9. Adding a pip package does not help, because pip builds each one on its own.
+  error: subprocess-exited-with-error
+  × Getting requirements to build wheel did not run successfully.
+  │ exit code: 1
+  ╰─> [68 lines of output]
+      /tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/wheel/bdist_wheel.py:4: FutureWarning: The 'wheel' package is no longer the canonical location of the 'bdist_wheel' command, and will be removed in a future release. Please update to setuptools v70.1 or later which contains an integrated version of this command.
+        warn(
+      /tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/dist.py:765: SetuptoolsDeprecationWarning: License classifiers are deprecated.
+      !!
+              ********************************************************************************
+              Please consider removing the following classifiers in favor of a SPDX license expression:
+              License :: OSI Approved :: MIT License
+              See https://packaging.python.org/en/latest/guides/writing-pyproject-toml/#license for details.
+              ********************************************************************************
+      !!
+        self._finalize_license_expression()
+      running egg_info
+      writing lib3/PyYAML.egg-info/PKG-INFO
+      writing dependency_links to lib3/PyYAML.egg-info/dependency_links.txt
+      writing top-level names to lib3/PyYAML.egg-info/top_level.txt
+      Traceback (most recent call last):
+        File "/usr/local/lib/python3.11/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py", line 353, in <module>
+          main()
+        File "/usr/local/lib/python3.11/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py", line 335, in main
+          json_out['return_val'] = hook(**hook_input['kwargs'])
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        File "/usr/local/lib/python3.11/site-packages/pip/_vendor/pyproject_hooks/_in_process/_in_process.py", line 118, in get_requires_for_build_wheel
+          return hook(config_settings)
+                 ^^^^^^^^^^^^^^^^^^^^^
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/build_meta.py", line 333, in get_requires_for_build_wheel
+          return self._get_build_requires(config_settings, requirements=[])
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/build_meta.py", line 301, in _get_build_requires
+          self.run_setup()
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/build_meta.py", line 317, in run_setup
+          exec(code, locals())  # noqa: S102 # exec is intentional here
+          ^^^^^^^^^^^^^^^^^^^^
+        File "<string>", line 271, in <module>
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/__init__.py", line 117, in setup
+          return distutils.core.setup(**attrs)  # type: ignore[return-value]
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/_distutils/core.py", line 168, in setup
+          return run_commands(dist)
+                 ^^^^^^^^^^^^^^^^^^
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/_distutils/core.py", line 184, in run_commands
+          dist.run_commands()
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/_distutils/dist.py", line 1028, in run_commands
+          self.run_command(cmd)
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/dist.py", line 1106, in run_command
+          super().run_command(command)
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/_distutils/dist.py", line 1047, in run_command
+          cmd_obj.run()
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/command/egg_info.py", line 342, in run
+          self.find_sources()
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/command/egg_info.py", line 350, in find_sources
+          mm.run()
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/command/egg_info.py", line 572, in run
+          self.add_defaults()
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/command/egg_info.py", line 610, in add_defaults
+          sdist.add_defaults(self)
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/command/sdist.py", line 113, in add_defaults
+          super().add_defaults()
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/_distutils/command/sdist.py", line 256, in add_defaults
+          self._add_defaults_ext()
+        File "/tmp/pip-build-env-31e2hoo0/overlay/lib/python3.11/site-packages/setuptools/_distutils/command/sdist.py", line 341, in _add_defaults_ext
+          self.filelist.extend(build_ext.get_source_files())
+                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        File "<string>", line 201, in get_source_files
+      AttributeError: 'build_ext' object has no attribute 'cython_sources'
+      [end of output]
+  note: This error originates from a subprocess, and is likely not a problem with pip.
+error: subprocess-exited-with-error
+× Getting requirements to build wheel did not run successfully.
+│ exit code: 1
+╰─> See above for output.
+note: This error originates from a subprocess, and is likely not a problem with pip.

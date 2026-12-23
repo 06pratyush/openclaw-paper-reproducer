@@ -34,7 +34,7 @@ STEPS = {
 TURNED_DOWN = "The user does not want that edit, so the fixer has to find another one. Do not ask the user about it. "
 WAIT = "A run of this case is still going on. Call repro_status. It answers when the run is over."
 LAST = "For another paper, type /new first."
-SHOW_EDIT = "To see that edit and decide yourself, type /new, and then: Reproduce {} in step mode."
+SHOW_EDIT = "You can decide on that edit yourself: type /new, then ask for {} in step mode."
 # What the other three agents are told. An agent that is done must hear it, or it goes on looking for more to fix.
 WORK = {
     "scout": "Call repro_submit_claim with one result from these lists. Take its command from `commands`, its value and quote from "
@@ -51,8 +51,8 @@ SUBMIT = "Now call repro_submit_claim. Do not describe your choice in a reply fi
 ASK = "Which result of the paper should I check"
 ASK_USER = ('Write to the user: "Nothing was run: {reason}. ' + ASK + ', and which command prints it?" When they '
             "answer, call repro_start with `paper` {repo}, `mode` {mode}, and their answer in `wanted`.")
-SURPRISES = ("Nobody has tried this paper here before. A run stops after 30 minutes, when the GPU's memory is too small, or when the disk is "
-             "nearly full")
+SURPRISES = (f"Nobody has tried this paper here before. A run stops after {claims.RUN_SECONDS // 60} minutes, when the GPU's memory is too small, or "
+             "when the disk is nearly full")
 MAX_LINES, MAX_CHARS, MAX_MATCHES, MAX_FILES = 120, 6000, 25, 120
 
 
@@ -119,10 +119,11 @@ def open_draft(source: str, mode: str, wanted: str) -> tuple[Case, list[str]]:
     return case, warnings
 
 
-def start(paper: str, mode: str, wanted: str = "", said: str = "") -> dict:
+def start(paper: str, mode: str, wanted: str = "", said: str = "", asked: bool = True) -> dict:
     """`paper` is a name from demos/, or a link to any paper's code on GitHub or to the paper on arXiv.
 
     `said` is what the user wrote since the last case, straight from OpenClaw. `mode` and `wanted` are what the lead made of that.
+    `asked` is false if the user has written nothing since the lead last opened a case.
     """
     wanted = claims.own_words(said, wanted)
     known = {p.stem for p in DEMOS.glob("*.json")}
@@ -138,6 +139,9 @@ def start(paper: str, mode: str, wanted: str = "", said: str = "") -> dict:
         same = link == claim["repo"] or (number is not None and number[1] in claim["paper"])
     elif previous:
         same = claim["id"] == demo and not claim.get("open")
+    if same and not asked:
+        # The last message tells the user how to try again in step mode. A lead took that for its own orders, and its new case hid the verdict.
+        return {"status": "rejected", "problems": ["the user has not asked for this paper again. Those words were for them, not for you"], **brief()}
     mode = claims.asked_mode(said, mode, claim["mode"] if same else "")
     if same and not previous.result() and claim["mode"] == mode and (not link or wanted[:300] in ("", previous.wanted())):
         return brief()  # Asked twice, or picked up again after a crash.
@@ -219,8 +223,10 @@ def brief(wait: bool = False) -> dict:
         found["result"] = _result(case.result())
         if case.is_frozen():
             found["do"] = STEPS["done"].format(_answer(case))
-            # The plugin looks for these in what the lead then tells the user.
-            found["must_say"] = [report.VERDICTS[case.result()["verdict"]]] + ([shown(case.result()["measured"], claim)] if "measured" in case.result() else [])
+            # The plugin looks for these in what the lead then tells the user: the verdict, and the number or the start of the reason.
+            result = case.result()
+            why = shown(result["measured"], claim) if "measured" in result else result["reason"].replace('"', "'")[:40]
+            found["must_say"] = [report.VERDICTS[result["verdict"]], why]
         else:
             found["do"] = "Tell the user the `reason`. Then stop."
             if case.result().get("ask"):
@@ -241,7 +247,7 @@ def _choices(case: Case) -> dict:
     with tempfile.TemporaryDirectory() as folder:
         repo = runs.checkout(case, Path(folder) / "repo")
         asked = claims.asked_command(repo, wanted)
-        found = {"commands": [f"{asked}   (from the user's message)"] if asked else claims.commands(repo),
+        found = {"commands": [f"{asked}   (from the user's message{claims.unsaid(repo, asked)})"] if asked else claims.commands(repo),
                  "results": claims.asked_results(repo, text, wanted)}
         if not found["results"]:
             found["results"] = claims.results(repo)
@@ -256,9 +262,11 @@ def _reminder(case: Case) -> dict:
     return {"then": SUBMIT} if next_step(case) == "scout" else {}
 
 
-def _in_package(name: str) -> str:
+def _in_package(name: str, called: str, takes: str) -> str:
+    correct = (". Or, if `called_from` shows that the paper's code calls it in an old way, correct that call with repro_submit_edit. "
+               f"{'`takes` shows what the installed version expects. ' if takes else ''}Keep every argument, and write its name before it, as in name=value") if called else ""
     return (f"the installed package {name}, not the paper's code. Its files cannot be read or edited. Change its version or the Python "
-            "version, or add a package that it needs, with repro_submit_environment")
+            f"version, or add a package that it needs, with repro_submit_environment{correct}")
 
 
 def status() -> dict:
@@ -281,7 +289,10 @@ def status() -> dict:
             found["last_attempt"]["failed_at"] = report.place(crash)
             found["last_attempt"]["also"] = runs.related(case, crash)
         elif crash.get("package"):
-            found["last_attempt"]["failed_at"] = _in_package(crash["package"])
+            called = runs.called_from(case, last)
+            takes = runs.takes(case, last) if called else ""
+            more = {"failed_at": _in_package(crash["package"], called, takes), "called_from": called, "takes": takes}
+            found["last_attempt"] |= {name: said for name, said in more.items() if said}
         found["last_attempt"]["output_end"] = last["tail"][-2500:]
         if refused := runs.refused_edits(case):
             found["refused_by_the_user"] = refused

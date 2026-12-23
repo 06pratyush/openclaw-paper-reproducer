@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import difflib
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -181,6 +182,42 @@ def whole_lines(text: str, old: str, new: str) -> tuple[str, str]:
     first, last = text.rfind("\n", 0, start) + 1, text.find("\n", end)
     last = len(text) if last < 0 else last
     return text[first:last], text[first:start] + new + text[end:last]
+
+
+def statement(text: str, line: int) -> range:
+    """All lines of the statement that this line is in. When a call goes on over several lines, an error names only the first of them."""
+    found = range(line, line + 1)
+    try:
+        with warnings.catch_warnings(action="ignore"):
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return found
+    for node in ast.walk(tree):  # From the outside in, so the smallest statement comes last.
+        if isinstance(node, ast.stmt):
+            inside = getattr(node, "body", None)
+            last = max(node.lineno, inside[0].lineno - 1) if inside else node.end_lineno
+            if node.lineno <= line <= last:
+                found = range(node.lineno, last + 1)
+    return found
+
+
+def left_out(text: str, line: int, old: str, new: str) -> list[str]:
+    """The arguments of the calls in this statement that an edit removes. Without one, the code runs, but computes something else."""
+    lines, bare = statement(text, line), ["".join(part.split()) for part in (old, new)]
+    try:
+        with warnings.catch_warnings(action="ignore"):
+            calls = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Call) and node.lineno in lines]
+    except (SyntaxError, ValueError):
+        return []
+    said = [ast.get_source_segment(text, value) or "" for call in calls for value in [*call.args, *(keyword.value for keyword in call.keywords)]]
+    return list(dict.fromkeys(part for part in said if (short := "".join(part.split())) and short in bare[0] and short not in bare[1]))
+
+
+def touches(old: str, new: str, first: int, lines: range) -> bool:
+    """Whether an edit changes something in these lines. Its old text starts at line `first`, and most of it can stay the same."""
+    steps = difflib.SequenceMatcher(None, old.splitlines(), new.splitlines(), autojunk=False).get_opcodes()
+    return any(first + start in lines[1:] if kind == "insert" else not set(range(first + start, first + end)).isdisjoint(lines)
+               for kind, start, end, *_ in steps if kind != "equal")
 
 
 def _parses(text: str) -> str | None:

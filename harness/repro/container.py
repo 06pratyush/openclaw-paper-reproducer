@@ -60,8 +60,11 @@ def execute(args: list[str], timeout_s: float, log: Path, stdin: str | None = No
         nonlocal problem
         problem = problem or reason
         if name:  # Killing the docker client alone would leave the container running.
-            subprocess.run(["docker", "kill", name], capture_output=True)
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
         process.kill()
+        if name:  # The client may have created it only just now.
+            process.wait()
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
     def watch_disk() -> None:
         while not finished.wait(5):
@@ -112,6 +115,44 @@ def packages(tag: str) -> list[str]:
     done = subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none", tag, "pip", "freeze"],
                           capture_output=True, text=True, timeout=60)
     return done.stdout.split("\n")[:-1] if done.returncode == 0 else []
+
+
+# pip's own reading of rules such as "torch>=2.1,<3".
+MET = """
+import sys
+from importlib.metadata import version
+from pip._vendor.packaging.requirements import Requirement
+for need in map(Requirement, sys.argv[1:]):
+    if need.extras or need.url or not need.specifier.contains(have := version(need.name), prereleases=True):
+        sys.exit(1)
+    print(need.name, have)
+"""
+
+
+def met(tag: str, rules: list[str]) -> list[str]:
+    """The installed version of each package, if all of them fit these rules already. Otherwise nothing."""
+    done = subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none", tag, "python", "-c", MET, *rules],
+                          capture_output=True, text=True, timeout=60)
+    return done.stdout.splitlines() if done.returncode == 0 else []
+
+
+# The function around the first of these lines that names what it takes. A wrapper with only *args says nothing.
+TAKES = """
+import ast, sys
+for file, line in zip(sys.argv[1::2], map(int, sys.argv[2::2])):
+    around = [node for node in ast.walk(ast.parse(open(file, encoding="utf-8").read()))
+              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno <= line <= node.end_lineno]
+    if around and {arg.arg for arg in around[-1].args.args + around[-1].args.kwonlyargs} - {"self", "cls"}:
+        print(file.split("site-packages/")[-1] + ": " + around[-1].name + "(" + ast.unparse(around[-1].args) + ")")
+        break
+"""
+
+
+def takes(tag: str, places: list[tuple[str, int]]) -> str:
+    """The arguments of the function that a crash went through first, as the installed package has them."""
+    done = subprocess.run(["docker", "run", "--rm", "--pull", "never", "--network", "none", tag, "python", "-c", TAKES, *(str(x) for place in places for x in place)],
+                          capture_output=True, text=True, timeout=60)
+    return done.stdout.strip()[:800] if done.returncode == 0 else ""
 
 
 def new_name() -> str:

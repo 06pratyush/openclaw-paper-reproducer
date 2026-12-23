@@ -1,0 +1,2 @@
+{"time": "2026-12-23T07:41:08+0000", "event": "triage", "status": "run", "device": "cuda", "reasons": []}
+{"time": "2026-12-23T07:42:05+0000", "event": "verdict", "verdict": "not_attempted", "reason": "nothing to check was found: The repo only implements basic VAE training/reconstruction on MNIST, not the semi-supervised K-NN classification or M1+M2 model from Table 3"}

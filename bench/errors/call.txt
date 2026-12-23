@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "/work/train.py", line 84, in <module>
+    dataset = get_dataset(path, args.dataset)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/work/train.py", line 78, in get_dataset
+    return (CitationFull if name == 'dblp' else Planetoid)(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.11/site-packages/torch_geometric/datasets/planetoid.py", line 99, in __init__
+    self.split = split.lower()
+                 ^^^^^^^^^^^
+AttributeError: 'NormalizeFeatures' object has no attribute 'lower'

@@ -9,10 +9,10 @@ import shutil
 import subprocess
 import tempfile
 import time
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 
-from . import claims, container, downloads, envspec, gpu, guard, imports, notebook, profiles, report, verdict
+from . import claims, container, downloads, envspec, gpu, guard, imports, notebook, profiles, pypi, report, verdict
 from .case import MAX_TEXT, Case, as_code, check_claim, digest, edit_question, edit_text
 from .ollama import Ollama, OllamaError
 
@@ -121,9 +121,9 @@ def propose_claim(case: Case, command: str = "", value: str = "", quote: str = "
     with tempfile.TemporaryDirectory() as folder:
         found, problems = claims.build(case.claim(), checkout(case, Path(folder) / "repo"), case.paper_text(), needs or {}, command, value, quote, label)
     if found:
-        unsure = found.pop("doubt")
+        unsure = found["doubt"]
         problems = check_claim(found)
-        # Only once, because names can differ for the same thing. After that, a person decides.
+        # Only once, because names can differ for the same thing. After that a person decides, and sees the doubt.
         if not problems and unsure and case.first_time("claim doubt", [found["command"], found["value"], found["metric"]["label"]]):
             case.log("claim doubted", command=command, value=value, label=label, reason=unsure)
             return {"status": "rejected", "problems": [f"these do not seem to belong together: {unsure}"],
@@ -196,9 +196,28 @@ def propose_environment(case: Case, changes: dict) -> dict:
         return {"status": "rejected", "problems": [f"{failed}. That was with exactly this environment, so change what this error names"]}
     if case.environment() and case.state(spec) == case.state():
         return {"status": "rejected", "problems": ["this is already the environment; change something"]}
+    if same := _changes_nothing(case, spec):
+        return {"status": "rejected", "problems": [same]}
     case.set_environment(spec)
     case.log("environment", spec=spec)
     return {"status": "accepted"}
+
+
+def _changes_nothing(case: Case, spec: dict) -> str | None:
+    """Why this environment would be the one that has just failed. When 2.7 is installed, a small model likes to ask for "package>=2.4"."""
+    now, last = case.environment(), case.last_attempt()
+    if not now or not last or last["state"] != case.state() or last["problem"] or any(now.get(k) != spec.get(k) for k in now.keys() | spec.keys() if k != "pip"):
+        return None
+    old, new = ({report.name(p): p for p in x.get("pip", [])} for x in (now, spec))
+    rules = {name: rule for name, rule in new.items() if rule != old.get(name)}
+    # If a package is gone, or had an upper limit before, pip may choose other versions now.
+    if not old.keys() <= new.keys() or any(re.search(r"[<=~!@\[]", old.get(name, "").replace(">=", "")) for name in rules):
+        return None
+    have = container.met(container.image_tag(envspec.dockerfile(now)), list(rules.values()))
+    if not have:
+        return None
+    return (f"this would change nothing: {', '.join(have)} is installed already and fits {', '.join(rules.values())}. Ask for an older version with ==, "
+            "or, if the paper's code calls the package in an old way, correct that call with repro_submit_edit")
 
 
 @_one_at_a_time
@@ -224,8 +243,16 @@ def propose_edit(case: Case, path: str, old: str, new: str) -> dict:
             case.log("edit not usable", path=path, old=old, new=new, reason=missed)
             return {"status": "rejected", "problems": [missed, *related(case, _in_repo(last)[-1])],
                     "do": "Correct the edit and call repro_submit_edit again. If you are sure that it is right, send the same one again."}
+        if (lost := _drops(last, case.state(), path, text, old, new)) and case.first_time("dropped argument", [path, old, new]):
+            problem = f"this edit leaves out {', '.join(lost)[:200]}, so the paper's code would compute something else"
+            case.log("edit not usable", path=path, old=old, new=new, reason=problem)
+            expects = f" The installed version is {said}." if (said := takes(case, last)) else ""
+            return {"status": "rejected", "problems": [problem], "do": f"Keep it, and write its name before it, as in name={lost[0][:80]}.{expects} "
+                                                                      "Only if it has nothing for this, send the same edit again."}
         decision = guard.judge_edit(repo, path, old, new, claim["value"], set(claim.get("eval_files", [])))
-    patch = {"path": path, "old": old, "new": new, "action": decision.action, "category": decision.category}
+    crash = _in_repo(last)[-1:]
+    at_crash = bool(crash) and crash[0]["path"] == path and guard.touches(old, new, _first_line(text, old), guard.statement(text, crash[0]["line"]))
+    patch = {"path": path, "old": old, "new": new, "action": decision.action, "category": decision.category, "at_crash": at_crash}
     patch_hash = case.patch_hash(patch)
     if decision.action == "gate" and claim["mode"] != "auto" and (size := len(as_code(edit_question(patch)))) > MAX_TEXT:
         problem = (f"a person must approve this edit and see every change. That takes {size} characters, and the most is {MAX_TEXT}. "
@@ -282,14 +309,48 @@ def _in_repo(last: dict | None) -> list[dict]:
     return [frame for frame in (last or {}).get("frames", []) if frame["path"]]
 
 
+def _drops(last: dict | None, state: str, path: str, text: str, old: str, new: str) -> list[str]:
+    """What an edit takes away from a call that crashed inside a package. An error in the paper's own line may well need that."""
+    crash = _in_repo(last)[-1:]
+    if not crash or last["state"] != state or crash[0]["path"] != path or last["frames"][-1]["path"]:
+        return []
+    return guard.left_out(text, crash[0]["line"], old, new)
+
+
+def _first_line(text: str, old: str) -> int:
+    return text[:text.index(old)].count("\n") + 1
+
+
+def called_from(case: Case, last: dict) -> str:
+    """The statement of the paper's code that a crash inside a package came from. Python shows only its first line, and a fix needs the whole call."""
+    if not (found := _in_repo(last)) or re.match(r"\s*(import|from)\b", found[-1]["code"]):
+        return ""
+    with tempfile.TemporaryDirectory() as folder:
+        file = guard.resolve(checkout(case, Path(folder) / "repo"), found[-1]["path"])
+        if not file.is_file():
+            return ""
+        text = file.read_text(encoding="utf-8", errors="replace")
+    lines = guard.statement(text, found[-1]["line"])
+    code = "\n".join(text.splitlines()[lines.start - 1:lines.stop - 1])
+    return f"{found[-1]['path']} line {lines.start}{f' to {lines.stop - 1}' if len(lines) > 1 else ''}:\n{code[:800]}"
+
+
+def takes(case: Case, last: dict) -> str:
+    """What the function that the paper's code called takes now. Without that, a small model drops the argument that is in the wrong place."""
+    frames = last["frames"]
+    after = max((n for n, frame in enumerate(frames) if frame["path"]), default=len(frames)) + 1
+    places = [(frame["file"], frame["line"]) for frame in frames[after:after + 4]]
+    return container.takes(container.image_tag(envspec.dockerfile(case.environment())), places) if places else ""
+
+
 def _misses_the_crash(last: dict | None, state: str, path: str, text: str, old: str, new: str) -> str | None:
     """Whether the same error would come back after this edit, as far as one can tell without running it."""
     crash = _in_repo(last)
     if not crash or last["state"] != state:
         return None
-    first = text[:text.index(old)].count("\n") + 1
+    first = _first_line(text, old)
     changed = range(first, first + max(1, len(old.splitlines())))
-    if not any(f["path"] == path and f["line"] in changed for f in crash):
+    if not any(f["path"] == path and not set(guard.statement(text, f["line"])).isdisjoint(changed) for f in crash):
         return f"the run stopped at {report.place(crash[-1])}. This edit does not change that line, so the same error would come back."
     if path != crash[-1]["path"] or not any(e.startswith("KeyError") for e in last["errors"]):
         return None
@@ -386,7 +447,8 @@ def _run(case: Case, label: str, command: str, online: bool, timeout_s: float, e
     tag, built = container.build(envspec.dockerfile(spec), logs / f"{label}-build.txt")
     if not built.ok:
         problem = NETWORK_FAILED if NETWORK.search(built.output[-6000:]) else INSTALL_FAILED
-        return container.Result(built.code, report.install_errors(built.output), built.problem or problem)
+        said = report.install_errors(built.output, partial(pypi.ready_made, python=spec["python"]))
+        return container.Result(built.code, said, built.problem or problem)
     if online:
         try:
             downloads.place(case)
@@ -443,7 +505,8 @@ def _out_of_reach(case: Case, result: container.Result, last: dict, state: str) 
     if result.code == 137 and not result.problem:
         return f"the paper's command needs more than {claim['needs'].get('ram_mb')} MB of system memory"
     if result.problem.startswith("stopped after") and last.get("state") == state and last.get("problem") == result.problem:
-        return f"the paper's command was not finished after {claim['timeout_s'] // 60} minutes, twice"
+        more = ". Starting with REPRO_RUN_MINUTES=60 allows an hour" if claim["timeout_s"] < 3600 else ""
+        return f"the paper's command was not finished after {claim['timeout_s'] // 60} minutes, twice{more}"
     if result.ok:
         try:
             verdict.read_metric(result.output, claim["metric"])
@@ -481,7 +544,7 @@ def attempt(case: Case, execute=container.execute, client: Ollama | None = None)
     if hopeless := _out_of_reach(case, result, last, state):
         case.close({"verdict": "failed", "reason": hopeless})
     elif not result.ok and (max(installs, number - installs) >= MAX_ATTEMPTS or total >= MAX_RUN_SECONDS):
-        case.close({"verdict": "failed", "reason": f"no clean run after {number} attempts and {total // 60} minutes"})
+        case.close({"verdict": "failed", "reason": f"no clean run after {number} attempts and {report.duration(total)}"})
     return outcome
 
 

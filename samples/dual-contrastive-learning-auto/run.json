@@ -1,0 +1,20 @@
+{
+  "case": "dual-contrastive-learning-auto-20261223-075014",
+  "verdict": "not_attempted",
+  "reason": "a person said no at: Is this the right claim to check?",
+  "claim": {
+    "id": "dual-contrastive-learning",
+    "open": true,
+    "repo": "https://github.com/hiyouga/Dual-Contrastive-Learning",
+    "commit": "19cb149090f506eff5190bbef126583bad21963b",
+    "paper": "https://arxiv.org/abs/2201.08702",
+    "title": "Dual Contrastive Learning: Text Classification via Label-Aware Data Augmentation",
+    "wanted": "",
+    "mode": "auto"
+  },
+  "environment": null,
+  "patches": [],
+  "attempts": 0,
+  "attempt_seconds": 0,
+  "ask": true
+}

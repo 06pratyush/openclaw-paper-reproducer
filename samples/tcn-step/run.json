@@ -1,0 +1,55 @@
+{
+  "case": "tcn-step-20261223-063312",
+  "verdict": "failed",
+  "reason": "abandoned: https://github.com/THUDM/GraphMAE was started before this case finished",
+  "claim": {
+    "id": "tcn",
+    "open": true,
+    "repo": "https://github.com/locuslab/TCN",
+    "commit": "2f8c2b817050206397458dfd1f5a25ce8a32fe65",
+    "paper": "https://arxiv.org/abs/1803.01271",
+    "title": "An Empirical Evaluation of Generic Convolutional and Recurrent Networks for Sequence Modeling",
+    "source": "PAPER.txt line 297, under 'Table 5: An evaluation of gating in TCN. A plain TCN is comp', column 'TCN': Nottingham (loss) | 3.07 | 3.12 |",
+    "command": "cd TCN/poly_music && python music_test.py",
+    "run": "cd TCN/poly_music && python music_test.py",
+    "eval_files": [
+      "TCN/__init__.py",
+      "TCN/poly_music/model.py",
+      "TCN/poly_music/music_test.py",
+      "TCN/poly_music/utils.py",
+      "TCN/tcn.py"
+    ],
+    "metric": {
+      "label": "loss:",
+      "pattern": "loss:[ \\t:=|>~*'\\\"(\\[]*(?:(?:\\w+\\.)?(?:tensor|[aA]rray|float\\d*|int\\d*)\\([(\\[ ]*)?(?<![\\w@.])(\\d+/\\d{3,}(?![\\d.])|-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)(?!\\w)",
+      "pick": "last",
+      "percent": false
+    },
+    "value": "3.07",
+    "tolerance": "0.031",
+    "tolerance_from": "",
+    "runs": 2,
+    "deterministic": false,
+    "unseeded": true,
+    "timeout_s": 1800,
+    "needs": {
+      "vram_mib": 5731,
+      "ram_mb": 6232,
+      "cpu_path": true
+    },
+    "command_from": "an agent, because the README has no such line",
+    "mode": "step"
+  },
+  "environment": {
+    "python": "3.11",
+    "pip": [
+      "numpy",
+      "scipy",
+      "torch"
+    ],
+    "torch_index": "cu128"
+  },
+  "patches": [],
+  "attempts": 0,
+  "attempt_seconds": 0
+}

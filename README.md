@@ -29,7 +29,8 @@ you ── OpenClaw Gateway ── lead ──spawns── scout / reader / fixe
 3. **Reader** reads the repo and submits a Python version and package list.
 4. **Attempt.** The harness builds a container and runs the paper's command. For a paper from a link, it also sets a few variables: no Weights & Biases
    login, no windows for plots, no output held back, and files saved with an old PyTorch may be loaded.
-5. **Fixer** reads the error and submits one fix. Steps 4 and 5 repeat, up to 6 attempts. Installs that fail have a limit of 6 of their own.
+5. **Fixer** reads the error and submits one fix. The harness adds what a small model cannot know: which versions of a package pip can still install, or what
+   a function of the installed version takes now. Steps 4 and 5 repeat, up to 6 attempts. Installs that fail have a limit of 6 of their own.
 6. **Check.** The harness runs the command again offline, 2 or 3 times, and compares the result with the claim.
 7. **Reporter** explains what happened. The numbers and the verdict come from the harness.
 
@@ -44,7 +45,7 @@ If you name no mode, it is `step`.
 
 ## Any paper
 
-Send a GitHub link, or an arXiv link if the paper names its repo. Both together work too:
+Send a GitHub link, or an arXiv link if the paper names its repo. Links to the paper on alphaXiv or Hugging Face work like arXiv's. Two together work too:
 
 > Reproduce https://github.com/PetarV-/DGI in auto mode.
 
@@ -58,6 +59,7 @@ Before anything runs, you are asked something like this:
 ```
 Code: github.com/PetarV-/DGI
 Run (not in the README): python execute.py
+Default in the code: dataset cora, nb_epochs 10000
 Must give: 82.3, give or take 1.2 (twice the authors' own ±0.6)
 Read from: the last number printed after "Average accuracy:"
 Found in: PAPER.txt line 124, under 'Table 2: Summary of results in terms of classification accur', column 'Transductive / Cora': DGI (ours) | 82.3 ± 0.6% | ...
@@ -65,9 +67,10 @@ Paper: Deep Graph Infomax
 ```
 
 **Read it before you allow it.** The scout is a small model, and it can pair a command with the wrong row of a table. The harness
-catches some of these mistakes, not all. If you deny it, you are asked what to check instead.
+catches some of these mistakes, not all. If the scout insists on a claim that the harness does not trust, a line that starts with `Doubtful` says why. Check too that the
+command trains for as long as the paper did: some examples stop after one epoch. If you deny it, you are asked what to check instead.
 
-When it is over, you get one message like this. The harness writes it, so the numbers are the measured ones:
+When it is over, you get a message like this. The harness drafts it. If the verdict or the measured number is missing from what the agent tells you, the plugin sends it back:
 
 > Reproduced: Simple and Deep Graph Convolutional Networks. The paper's result was confirmed: its code gives the claimed number, within the allowed gap.
 > Measured 85.4, claimed 85.5. That is 0.1 lower, and up to 0.86 higher or lower is allowed. The paper's code was not changed. The full report is in …
@@ -76,11 +79,15 @@ It can work when
 
 - the code is Python, public on GitHub, and prints its result as a number
 - the README or the paper reports that number
-- one run takes less than 30 minutes on your GPU. The check then needs two more runs like it
+- one run takes less than 30 minutes on your GPU. The check then needs two more runs like it. To allow up to an hour for each, start with
+  `REPRO_RUN_MINUTES=60 bash openclaw/run.sh chat`
 - the data is in the repo, or the code downloads it by itself
 
 It cannot log in anywhere, accept a licence for a dataset, fetch Git submodules, or use more than one GPU. Many papers need one of
-these, or their code is too old to repair. Then the case ends as failed or not attempted, with the reason.
+these, or their code is too old to repair. Some need a package that pip can no longer get, such as DGL for the GPU. Then the case ends as failed or not attempted, with the reason.
+
+Use step mode if the code is a few years old. In many small repos one script both trains and scores, and auto mode refuses every edit to such a file, even a
+right one. Step mode shows you the edit and asks.
 
 The allowed gap is twice the ± that the authors give, or 1% of the number if that is more.
 
@@ -125,7 +132,7 @@ case, and is never taken as a yes. Type `/new` before the next paper, because a 
 
 Esc stops what is running, and `/exit` closes the chat and OpenClaw. Send the same message again to go on with the case.
 
-While a paper's code runs, the chat only says "running", for up to 30 minutes and then again for the check. To see each step as it happens,
+While a paper's code runs, the chat only says "running", which can take 30 minutes, and then again for the check. To see each step as it happens,
 and what the code prints, open a second terminal:
 
 ```bash
@@ -207,7 +214,21 @@ Every official run, on an 8 GB laptop GPU with `qwen3.5:4b`.
 | `tcn` | Not attempted: no result to check was found | No result: OpenClaw stopped the long run, a fault of this project's plugin | 3.07 ±0.031 |
 
 The harness had been developed on `hgcn`, and was changed because of the other three before their second run. So the second runs show that those faults are
-gone, and little about papers that nobody has tried. In all of them Claude, and not a person, answered the claim question.
+gone, and little about papers that nobody has tried.
+
+**New papers, picked by a rule.** So three more were picked by a rule that was [published before they ran](samples/README.md#papers-picked-by-a-rule). Each got
+one try. The scout's own suggestion was wrong twice and missing once, so each time the scout was told once what to check:
+
+| Paper | Verdict | Measured | Claimed |
+| --- | --- | --- | --- |
+| `graphmae` | Failed: a package it asks for can no longer be built | none | 84.2 ±0.84 |
+| `s-vae` | Did not match. The repo's example trains for one epoch only | -142.3 | -108.43 ±1.084 |
+| `dual-contrastive-learning` | Reproduced, at the first attempt | 92.31 | 92.40 ±0.924 |
+
+After these, `tcn` was run once more, because its second run had been cut off. It did not match: a loss of 2.97, claimed 3.07 ±0.031. That is better than the paper, and still a miss.
+
+In all runs of papers from a link Claude, and not a person, answered the claim question. The harness was changed again after them, because of what they showed.
+How it did on one more paper, in tests, is told [here](samples/README.md#papers-picked-by-a-rule).
 
 **Prepared papers**, in auto mode:
 

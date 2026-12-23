@@ -33,12 +33,34 @@ def duration(seconds: int) -> str:
     return f"{seconds} s" if seconds < 120 else f"{seconds // 60} min"
 
 
-def install_errors(output: str) -> str:
+UNBUILT = "pip could not build "
+NO_COMPILER = re.compile(r"(cc|\+\+)'?:? (failed: |command )?(No such file|not found)|unable to execute '[\w-]*(cc|\+\+)'|No .*compiler.* found", re.I)
+
+
+def _unbuilt(lines: list[str], start: int, look) -> list[str]:
+    """Which packages pip gave up on, and what can be had instead. The error itself does not say it, and its traceback made agents add packages that cannot help."""
+    if "subprocess-exited-with-error" not in lines[start]:
+        return []
+    failed = [found[1] for line in lines if (found := re.match(r"\s*Building wheel for ([^\s;(]+) .*finished with status 'error'", line))]
+    failed = failed or [found[1] for line in reversed(lines[:start]) if (found := re.match(r"\s*Collecting ([^\s;(]+)", line))][:1]
+    source = r"\s*(?:Downloading|Using cached) (?:\S*/)?([\w.-]+?)-(\d[\w.!+]*)\.(?:tar\.\w+|zip)\b"
+    versions = {name(found[1]): found[2] for line in lines if (found := re.match(source, line))}
+    fix = ("The build needs a compiler, so add build-essential to `apt`" if NO_COMPILER.search("\n".join(lines[start:]))
+           else "Adding a pip package does not help, because pip builds each one on its own")
+    told = []
+    for package in dict.fromkeys(failed[:3]):
+        version = versions.get(name(package))
+        instead = version and look and look(name(package), version) or "Choose another version of it, or an older Python"
+        told.append(f"{UNBUILT}{f'{name(package)}=={version}' if version else package}, and there is no ready-made file of it for this Python. {instead}. {fix}.")
+    return told
+
+
+def install_errors(output: str, look=None) -> str:
     """What pip or apt said went wrong. Docker's own summary quotes our Dockerfile, which only sends the fixer looking for it."""
     lines = [found[1] for line in output.splitlines() if (found := re.match(r"#\d+ [\d.]+ (.*)", line))]
     lines = [line for line in lines if line.strip() and not line.startswith("[notice]")]
     start = next((n for n, line in enumerate(lines) if re.match(r"\s*(ERROR|E|error): ", line)), max(0, len(lines) - 30))
-    return "\n".join(lines[start:]) or output
+    return "\n".join([*_unbuilt(lines, start, look), *lines[start:]] if lines else []) or output
 
 
 def error_line(output: str) -> str:
@@ -51,7 +73,10 @@ def error_line(output: str) -> str:
     install = [line for line in lines if re.match(r"(ERROR|E|error): ", line)]
     # pip announces a failed build with this, and says what was wrong on a later line.
     install = [line for line in install if "subprocess-exited-with-error" not in line] or install
-    return (error_chain(main)[-1:] or install[:1] or lines[-1:] or ["no output"])[0][:200]
+    chain = error_chain(main)
+    if chain and chain[0].startswith(UNBUILT):
+        return chain[0].split(". ")[0]
+    return (chain[-1:] or install[:1] or lines[-1:] or ["no output"])[0][:200]
 
 
 def error_chain(output: str) -> list[str]:
@@ -61,7 +86,9 @@ def error_chain(output: str) -> list[str]:
     """
     lines, found = output.splitlines(), []
     for number, line in enumerate(lines):
-        if re.match(r"\s*[\w.]*(Error|Exception|Interrupt)\b", line):
+        if line.startswith(UNBUILT):
+            found.append(line)
+        elif re.match(r"\s*[\w.]*(Error|Exception|Interrupt)\b", line):
             message = itertools.takewhile(lambda text: re.match(r"\s+(?!File )\S", text), lines[number + 1:number + 3])
             found.append(" ".join(part.strip() for part in (line, *message))[:300])
     found = list(dict.fromkeys(found))
@@ -74,7 +101,7 @@ def frames(output: str) -> list[dict]:
     for file, line, code in re.findall(r'^ *File "([^"\n]+)", line (\d+).*\n? *(.*)', output, re.M):
         package = re.search(r"/site-packages/(\w+)", file)
         found.append({"path": file.removeprefix("/work/") if file.startswith("/work/") else None, "package": package and package[1],
-                      "line": int(line), "code": code[:200]})
+                      "file": file, "line": int(line), "code": code[:200]})
     return found[-30:]
 
 
@@ -133,8 +160,9 @@ def facts(result: dict) -> str:
     rows = [("Paper", claim["paper"]), ("Code", f"{claim['repo']} at `{claim['commit'][:12]}`"), ("Command", f"`{claims.run_line(claim)}`"),
             ("Claimed", f"{claim['value']}, allowed gap {claim['tolerance']}" + (f", {why}" if (why := claim.get("tolerance_from")) else ""))]
     if claim.get("open"):
-        rows += [("Claim found in", claim["source"]), ("Claim chosen by", "an agent, then confirmed by a person"),
+        rows += [("Claim found in", claim["source"]), ("Claim chosen by", f"{claim.get('claim_from', 'an agent')}, then confirmed by a person"),
                  ("Command chosen by", claim["command_from"]), ("Read from the output", f"the last number after `{claim['metric']['label']}`")]
+        rows += [(title, claim[key]) for title, key in (("Default in the code", "defaults"), ("Doubtful", "doubt")) if claim.get(key)]
     if "measured" in result:
         rows += [("Measured", f"{shown(result['measured'], claim)}, {apart(result['gap'], claim)}{' than claimed' if float(result['gap']) else ' as claimed'}"),
                  ("Offline runs", ", ".join(result["values"]))]
@@ -151,7 +179,7 @@ def facts(result: dict) -> str:
     if result.get("gpu"):
         rows.append(("GPU", result["gpu"]["name"]))
     lines = [f"# {claim['id']}: {VERDICTS[result['verdict']]}", "", sentence(result["reason"]), "", "| | |", "| --- | --- |"]
-    lines += [f"| {name} | {str(value).replace('|', chr(92) + '|')} |" for name, value in rows]
+    lines += [f"| {title} | {str(value).replace('|', chr(92) + '|')} |" for title, value in rows]
     edits = [("Edits to the paper's code", result["patches"])]
     if result.get("refused_edit"):
         edits.append(("Edit that was refused", [result["refused_edit"]]))

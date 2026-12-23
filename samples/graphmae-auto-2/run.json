@@ -1,0 +1,70 @@
+{
+  "case": "graphmae-auto-20261223-073408",
+  "verdict": "failed",
+  "reason": "no clean run after 6 attempts and 0 minutes",
+  "claim": {
+    "id": "graphmae",
+    "open": true,
+    "repo": "https://github.com/THUDM/GraphMAE",
+    "commit": "b14f080c919257b495e3cb6474286d5252d6a635",
+    "paper": "https://github.com/THUDM/GraphMAE",
+    "title": "GraphMAE: Self-Supervised Masked Graph Autoencoders",
+    "source": "README.md line 100, under 'Or you could run the code manually:', column 'Cora': | GraphMAE(ours) | 84.2\u00b10.4 | 73.4\u00b10.4 | 81.1\u00b10.4 | 71.75\u00b10.17 | 74.50\u00b10.29 | 96.01\u00b10.08 |",
+    "command": "python main_transductive.py --dataset cora --encoder gat --decoder gat --seed 0 --device 0 --use_cfg",
+    "run": "python main_transductive.py --dataset cora --encoder gat --decoder gat --seed 0 --device 0 --use_cfg",
+    "eval_files": [
+      "graphmae/__init__.py",
+      "graphmae/datasets/__init__.py",
+      "graphmae/datasets/data_util.py",
+      "graphmae/evaluation.py",
+      "graphmae/models/__init__.py",
+      "graphmae/models/dot_gat.py",
+      "graphmae/models/edcoder.py",
+      "graphmae/models/gat.py",
+      "graphmae/models/gcn.py",
+      "graphmae/models/gin.py",
+      "graphmae/models/loss_func.py",
+      "graphmae/utils.py",
+      "main_transductive.py"
+    ],
+    "metric": {
+      "label": "final_acc:",
+      "pattern": "final_acc:[ \\t:=|>~*'\\\"(\\[]*(?:(?:\\w+\\.)?(?:tensor|[aA]rray|float\\d*|int\\d*)\\([(\\[ ]*)?(?<![\\w@.])(\\d+/\\d{3,}(?![\\d.])|-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)(?!\\w)",
+      "pick": "last",
+      "percent": true
+    },
+    "value": "84.2",
+    "tolerance": "0.84",
+    "tolerance_from": "",
+    "runs": 2,
+    "deterministic": false,
+    "unseeded": true,
+    "timeout_s": 1800,
+    "needs": {
+      "vram_mib": 5731,
+      "ram_mb": 6232,
+      "cpu_path": true
+    },
+    "command_from": "an agent, because the README has no such line",
+    "mode": "auto"
+  },
+  "environment": {
+    "pip": [
+      "numpy",
+      "torch",
+      "dgl>=0.7.2",
+      "pyyaml==5.4.1",
+      "tqdm",
+      "tensorboardX",
+      "scikit-learn",
+      "ogb",
+      "cython>=3.0",
+      "setuptools>=64"
+    ],
+    "python": "3.10",
+    "torch_index": "cu128"
+  },
+  "patches": [],
+  "attempts": 6,
+  "attempt_seconds": 51
+}

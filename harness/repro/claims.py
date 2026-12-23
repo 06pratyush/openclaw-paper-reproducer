@@ -26,21 +26,35 @@ from pathlib import Path
 from . import imports
 
 GITHUB = re.compile(r"github\.com/([\w.-]+)/([\w.-]+)", re.I)
-ARXIV = re.compile(r"(?:arxiv\.org/(?:abs|pdf|html)/|arxiv:\s*|^\s*)(\d{4}\.\d{4,5})", re.I)
+# Any link, or the number of a paper: the digits in it are not a result that somebody wants checked.
+LINK = re.compile(r"\S*(?:://|github\.com/|arxiv\.org/|alphaxiv\.org/|huggingface\.co/|doi\.org/)\S*|\barxiv[:.]\s*\S+|(?<![\d.])\d{4}\.\d{4,5}(?:v\d+)?(?![\d.]*\d)", re.I)
+ARXIV = re.compile(r"(?:(?:arxiv|alphaxiv)\.org/\w+/|huggingface\.co/papers/|arxiv[:.]\s*|^\s*)(\d{4}\.\d{4,5})", re.I)  # The last one is a DOI.
 SPLIT = " \x1f "
 OTHERS = re.compile(r"\b(buil[dt]s?|based) (up)?on\b|\binspired by\b|\bextend(s|ing)?\b|\bthank|\bborrow|\bfork(ed)? (of|from)\b|\bcompared? (to|with)\b", re.I)
+OWN_PAPER = re.compile(r"\b(?:our|this|the|original) \[?(?:\w+ )?\[?paper\W{0,4}(?:(?:at|on|in|here)\W{1,3})?(?:https?://)?(?:www\.)?arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})", re.I)
 VALIDATION = re.compile(r"(?<![a-z])(val|valid|validation|dev)(?![a-z])", re.I)
 HOLE = re.compile(r"\{[^{}]*\}|%[-\d.]*[a-zA-Z]")  # Where a text gets a value filled in.
 PAPER = "PAPER.txt"  # The paper's own text, which agents can read like a file of the repo.
-RUN_SECONDS = 1800  # Most that one run of an unknown paper may take.
+
+
+def limit(minutes: str) -> int:
+    """How many seconds one run of an unknown paper may take. Three runs of an hour are the most that fit into one turn of the lead."""
+    return 60 * max(1, min(60, int(minutes))) if re.fullmatch(r"\d{1,4}", minutes, re.A) else 1800
+
+
+RUN_SECONDS = limit(os.environ.get("REPRO_RUN_MINUTES", ""))
 MAX_COMMAND, MAX_LABEL = 270, 50
-SCORE = r"acc(?!ord|ount|ess|ept|eler|umul|omp|omm|urate|us)|f1|auc|roc|\bap\b|precision|recall|prec@|top-?[15]\b|error|bleu|rouge|\bmap\b|miou|dice|wer\b"
-RESULT = re.compile(SCORE + r"|test|loss|score|result|rmse|\bmae\b|\bmse\b|perplexity|ppl|psnr|ssim|reward|metric", re.I)
+WHICH = re.compile(r"data|task|corpus|env|model|arch|method|algo|^net", re.I)  # Options that say which experiment runs,
+LENGTH = re.compile(r"epoch|iter|steps?$", re.I)  # and for how long.
+ASIDE = re.compile(r"dir|path|root|file|folder|save|log|warm|eval|every|print|start|decay|parallel|version", re.I)
+SCORE = r"acc(?!ord|ount|ess|ept|eler|umul|omp|omm|urate|us)|f1|auc|roc|\bap\b|precision|recall|prec@|top-?[15]\b|error|bleu|rouge|\bmap\b|dice|ndcg|spearman|pearson"
+SCORE += r"|(?<![a-z])(?:wer|cer|m?iou|mrr|hits?@\d*|hr@\d*)(?![a-z])"
+RESULT = re.compile(SCORE + r"|test|loss|score|result|rmse|\bmae\b|\bmse\b|perplexity|ppl|psnr|ssim|reward|metric|elbo|likelihood|(?<![a-z])(?:fid|nll|bp[dc])(?![a-z])", re.I)
 NUMBER = r"(?<![\w.,-])-?\d+(?:\.\d+)?(?![\w]|\.\d|,\d)"
 RUNS = re.compile(r"(?:^|[\s`$>;&(])((?:[A-Z][A-Z0-9_]*=\S+\s+)*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:python[\d.]*|bash|sh)\s+[^`]*)")
 
 
-def _ask(url: str) -> str:
+def fetch(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "paper-reproducer"})
     try:
         with urllib.request.urlopen(request, timeout=30) as reply:
@@ -106,7 +120,7 @@ def plain(page: str) -> str:
     return "\n".join(line for line in lines if line.strip(" |"))
 
 
-def paper(number: str, ask=_ask) -> dict:
+def paper(number: str, ask=fetch) -> dict:
     """Title and text of a paper on arXiv. The text can be missing, because a claim can do without."""
     found = {"paper": f"https://arxiv.org/abs/{number}", "title": "", "summary": "", "text": ""}
     try:
@@ -161,7 +175,7 @@ def head(repo: str) -> str:
     return done.stdout[:40]
 
 
-def draft(source: str, wanted: str = "", ask=_ask, find_head=head) -> tuple[dict, str]:
+def draft(source: str, wanted: str = "", ask=fetch, find_head=head) -> tuple[dict, str]:
     """What is known before an agent has looked: repo, commit and paper. Also returns the paper's text."""
     number, repo, about = ARXIV.search(source), link(source), None
     if number:
@@ -180,8 +194,8 @@ def draft(source: str, wanted: str = "", ask=_ask, find_head=head) -> tuple[dict
              "wanted": " ".join(wanted.split())[:300]}, about["text"])
 
 
-def paper_of(repo: Path, ask=_ask) -> dict | None:
-    """The arXiv paper that the README is about. A README also links papers it only builds on, so the title has to fit its first lines."""
+def paper_of(repo: Path, ask=fetch) -> dict | None:
+    """The arXiv paper that the README is about. A README also links papers it only builds on, so the title has to fit its first lines, or it says "our paper"."""
     for file in readmes(repo)[:1]:
         text = _read(file)
         lines = [line for line in text.splitlines() if line.strip()]
@@ -192,6 +206,10 @@ def paper_of(repo: Path, ask=_ask) -> dict | None:
             names = [_phrase(part) for part in (about["title"], about["title"].partition(":")[0])]
             if any(len(name) >= 6 and name in start for name in names):
                 return about
+        whole = " ".join(text.split())
+        for own in OWN_PAPER.finditer(whole):
+            if not OTHERS.search(re.split(r"[.!?] ", whole[max(0, own.start() - 150):own.start()])[-1]):
+                return paper(own[1], ask)
     return None
 
 
@@ -258,6 +276,9 @@ def _experiments(repo: Path, command: str) -> list[tuple[str, str]]:
     return list(found.items())[:12] if len(found) > 1 else []
 
 
+STARTS = r"__name__\s*==|ArgumentParser\(|^(?:for|while|with|print)\b"  # A file that does something when it is run.
+
+
 def commands(repo: Path) -> list[str]:
     """What the README says to run, and then other files that can be started and print a result."""
     found = {}
@@ -272,21 +293,29 @@ def commands(repo: Path) -> list[str]:
     files = [p for p in repo.rglob("*.py") if p.name not in named and p.name != "setup.py" and not {"test", "tests"} & set(p.relative_to(repo).parts[:-1])]
     for file in sorted(files, key=lambda p: (len(p.relative_to(repo).parts), p.name))[:200 if room else 0]:
         run = f"python {file.relative_to(repo).as_posix()}"
-        if room and re.search(r"__name__\s*==|ArgumentParser\(|^(?:for|while|with|print)\b", _read(file), re.M) and prints(repo, run):
+        if room and re.search(STARTS, _read(file), re.M) and prints(repo, run):
             found[run] = "not in the README; runs with the default settings of the code"
             room -= 1
     if not named:
         for file in sorted(repo.rglob("*.ipynb")):
             found[f"jupyter execute {file.relative_to(repo).as_posix()}"] = "a notebook of the repo"
-    return [f"{command}   ({place})" for command, place in found.items()][:30]
+    if not found:  # Better than nothing. The person who is asked sees what it is.
+        found = {f"python {p.relative_to(repo).as_posix()}": "not in the README; prints no result with a usual name" for p in sorted(files) if re.search(STARTS, _read(p), re.M)}
+    return [f"{command}   ({place}{unsaid(repo, command)})" for command, place in itertools.islice(found.items(), 30)]
+
+
+def unsaid(repo: Path, command: str) -> str:
+    """The data and model that the code takes when the command names none. The scout has to pick the number that belongs to them."""
+    chosen = ", ".join(f"{name} {value}" for name, value in defaults(repo, command).items() if not value.isdigit())
+    return f"; default in the code: {chosen}"[:120] if chosen else ""
 
 
 # What the user asked for ---------------------------------------------------------------------------
 
 def own_words(said: str, wanted: str) -> str:
     """What the user wants checked, as they wrote it. An agent that passes it on can leave out half, such as the number."""
-    rest = " ".join(re.sub(r"\S*(?:github\.com|arxiv\.org)/\S*|arxiv:\s*\S+", " it ", said, flags=re.I).split())
-    return rest if re.search(r"\d|\.(?:py|sh|ipynb)\b", rest) else " ".join(wanted.split())
+    mine, passed = (" ".join(LINK.sub(" it ", words).split()) for words in (said, wanted))
+    return mine if re.search(r"\d|\.(?:py|sh|ipynb)\b", mine) else "" if passed == "it" else passed
 
 
 def asked_mode(said: str, passed: str, before: str = "") -> str:
@@ -473,8 +502,9 @@ def _shown(places: list[tuple], n: int, value: str) -> str:
 
 
 FAMILIES = {"AUC": r"auc|roc", "average precision": r"(?<![a-z])ap(?![a-z])|average precision", "F1": r"f1|f-?(score|measure)", "top-5": r"top-?5|@5(?!\d)",
-            "accuracy": r"(?<![a-z])acc(uracy|uracies)?(?![a-z])|top-?1(?!\d)|@1(?!\d)", "error": r"(?<![a-z])(err(or)?|wer)(?![a-z])",
-            "loss": r"loss", "perplexity": r"ppl|perplexity", "BLEU": r"bleu", "mAP": r"(?<![a-z])map(?![a-z])"}
+            "accuracy": r"(?<![a-z])acc(uracy|uracies)?(?![a-z])|top-?1(?!\d)|@1(?!\d)|micro[-_ ]?f1|f1[-_ ]?mi",  # The same if each item has one label.
+            "error": r"(?<![a-z])(err(or)?|wer)(?![a-z])", "loss": r"loss", "perplexity": r"ppl|perplexity", "BLEU": r"bleu", "mAP": r"(?<![a-z])map(?![a-z])",
+            "MRR": r"(?<![a-z])mrr(?![a-z])", "hits": r"(?<![a-z])h(its?)?@\d", "NDCG": r"ndcg", "IoU": r"(?<![a-z])m?iou(?![a-z])"}
 
 
 def _families(text: str) -> set[str]:
@@ -486,7 +516,29 @@ def _names(text: str) -> set[str]:
     return {re.sub(r"[-_.]", "", word) for word in re.findall(r"[a-z][\w.-]*[a-z0-9]", text.lower())}
 
 
-def doubt(places: list[tuple], n: int, value: str, command: str, label: str) -> str | None:
+def defaults(repo: Path, command: str) -> dict[str, str]:
+    """Which experiment runs and for how long, where the command leaves that to the code."""
+    options, fixed, parsed = {}, {}, False
+    for file in [] if ".sh" in command else imports.reach(repo, command)[0]:  # A shell script sets options itself.
+        try:
+            with warnings.catch_warnings(action="ignore"):
+                tree = ast.parse(_read(repo / file))
+        except (SyntaxError, ValueError):
+            continue
+        for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument"):
+            names, parsed = [part.value for part in call.args if isinstance(part, ast.Constant) and isinstance(part.value, str)], True
+            if names and not any(re.search(rf"(?<!\S){re.escape(name)}(?![\w-])", command) for name in names):
+                options.setdefault(max(names, key=len).lstrip("-"), next((k.value for k in call.keywords if k.arg == "default"), None))
+        for line in tree.body:  # A plain "dataset = 'cora'" at the top of a script.
+            if isinstance(line, ast.Assign) and isinstance(line.targets[0], ast.Name):
+                fixed.setdefault(line.targets[0].id, line.value)
+    found = {name: value.value for name, value in (options if parsed else fixed).items() if isinstance(value, ast.Constant)}
+    # A person reads these in the question. So nothing gets in that could pass for another line of it.
+    return {name: str(value) for name, value in found.items() if type(value) in (str, int) and re.fullmatch(r"[\w-]{1,30}", name) and not ASIDE.search(name)
+            and (WHICH.search(name) and re.fullmatch(r"[\w./-]{1,30}", value) if isinstance(value, str) else LENGTH.search(name) and value > 0)}
+
+
+def doubt(places: list[tuple], n: int, value: str, command: str, label: str, settings: dict[str, str]) -> str | None:
     """A sign that the number belongs to another experiment than the command and the label. The table itself gives it away."""
     file, _, heading, line = places[n]
     (heads, rows), column, row = _table(places, n), _column(places, n, value), _cells(line)[0] if "|" in line else ""
@@ -494,12 +546,21 @@ def doubt(places: list[tuple], n: int, value: str, command: str, label: str) -> 
     of_number = next((found for text in (" ".join(column), near, heading) if (found := _families(text))), set())
     if of_number and (of_label := _families(label)) and not of_number & of_label:
         return f"the authors' number is {' or '.join(sorted(of_number))}, but {label!r} is {' or '.join(sorted(of_label))}"
+    for source, number, _, said in places:  # Such as "add --use_cfg to reproduce the reported results".
+        if source != PAPER and re.search(r"reproduc|reported|our results|paper'?s results", said, re.I) and not RUNS.search(said):
+            if missing := [flag for flag in re.findall(r"(?<![\w-])--[A-Za-z][\w-]+", said) if not re.search(rf"{flag}(?![\w-])", command)]:
+                return f"{source} line {number} says {said.strip()[:160]!r}, but the command does not have {missing[0]}"
+    average = next((name for name in [*column, row] if re.fullmatch(r"(avg|average|overall)\.?", name.strip(), re.I)), None)
+    if average and ".sh" not in command:
+        return f"the number is an average over several experiments ({average!r}), and the command runs one. Choose the number of a single one"
     values = [word for word in command.replace("=", " ").split()[1:] if not word.startswith("-") and not word.endswith((".py", ".sh"))]
-    asked = _names(" ".join(values))
+    left_out = {name: option for option, chosen in settings.items() if not LENGTH.search(option) for name in _names(chosen) - {"data", "dataset", "model", "default"}}
+    asked = _names(" ".join(values)) | set(left_out)
     for kind, chosen, others in (("column", " ".join(column), [" ".join(head) for head in heads]), ("row", row, rows),
                                  ("section", heading, [h for f, _, h, _ in places if f == file and _names(h) & _names(heading) - asked])):
-        if chosen and not asked & _names(f"{chosen} {row or line}") and (instead := asked & _names(" ".join(others))):
-            return f"the number is from the {kind} {chosen[:60]!r}, but the command is about {', '.join(sorted(instead))}"
+        if chosen and not re.search(r"\bours?\b", chosen, re.I) and not asked & _names(f"{chosen} {row or line}") and (instead := asked & _names(" ".join(others))):
+            runs = [f"{left_out[name]} {name}, which is the default in the code" if name in left_out else name for name in sorted(instead)]
+            return f"the number is from the {kind} {chosen[:60]!r}, but the command is about {', '.join(runs)}"
     alike = [other for other in rows if other != row and re.sub(r"\d+", "#", other) == re.sub(r"\d+", "#", row)]
     given = set(re.findall(r"\d+", " ".join(values)))
     if alike and (missing := [size for size in re.findall(r"\d+", row) if size not in given]):
@@ -546,6 +607,47 @@ def _composed(part: str, code: str, command: str) -> bool:
     return False
 
 
+def _parts(node: ast.expr) -> list[ast.expr]:
+    """The pieces of "acc: " + str(acc) or " ".join(["acc:", str(acc)])."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _parts(node.left) + _parts(node.right)
+    if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "join" and node.args and isinstance(node.args[0], (ast.List, ast.Tuple)):
+        return [part for item in node.args[0].elts for part in _parts(item)]
+    return [node]
+
+
+def _can_be_number(node: ast.expr) -> bool:
+    if isinstance(node, ast.JoinedStr):
+        return bool(node.values) and isinstance(node.values[0], ast.FormattedValue)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):  # "%.3f" % acc
+        node = node.left
+    elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "format":  # "{:.3f}".format(acc)
+        node = node.func.value
+    return not isinstance(node, ast.Constant) or (HOLE.match(node.value.lstrip()) is not None if isinstance(node.value, str) else node.value is not None)
+
+
+def _said_before(source: str) -> list[tuple[str, str]] | None:
+    """In print("Test:", "acc=", "{:.3f}".format(acc)), the words that open the line and those right before a number. None if Python cannot read the code."""
+    try:
+        with warnings.catch_warnings(action="ignore"):
+            tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    found = []
+    for call in sorted((node for node in ast.walk(tree) if isinstance(node, ast.Call)), key=lambda node: (node.lineno, node.col_offset)):
+        if re.search(r"(^|\.)print$|\.(info|debug|warning|log)$|\b(stdout|stderr|tqdm)\.write$", ast.unparse(call.func)):
+            parts = [part for arg in call.args for part in _parts(arg)]
+            said = [part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "" for part in parts]
+            found += [(said[0], words) for words, after in zip(said, parts[1:]) if re.search("[A-Za-z]", words) and not HOLE.search(words) and _can_be_number(after)]
+    return found
+
+
+def _printed_keys(source: str) -> list[str]:
+    """In print({k: mean(v) for k, v in all.items()}) or print(all), the names are the keys of `all`."""
+    shown = re.findall(r"\bprint\(\s*(?:\{[^{}]*\bin\s+(\w+)(?:\.items\(\))?\s*\}|(\w+)\s*\))", source)
+    return [key for name in dict.fromkeys(a or b for a, b in shown) for key in re.findall(rf"\b{name}\[\s*['\"]([A-Za-z][\w @/-]{{0,30}})['\"]\s*\]", source)]
+
+
 def labels(repo: Path, command: str) -> list[str]:
     """The words that the code prints right before a number, for the agent to choose from."""
     found, scores = {}, [name for name in _short_texts(repo, command) if re.search(SCORE, name, re.I)]
@@ -564,7 +666,10 @@ def labels(repo: Path, command: str) -> list[str]:
                         for split in ["test"] if joint else [""]:
                             found.setdefault(f"{split}{joint or ''}{name}{words.strip()}", place)
         # print("Test F1:", f1): the number is not in the text itself.
-        for m in re.finditer(r"['\"]([^'\"\n{}%]*[A-Za-z][^'\"\n{}%]*)['\"]\s*[,+]\s*(?!\s*f?['\"])", source):
+        for opening, words in (said := _said_before(source)) or []:
+            name, title = tidy_label(words), tidy_label(opening)
+            found.setdefault(f"{title} ... {name}" if title != name and re.search(r"test|val", title, re.I) and not re.search(r"test|val", name, re.I) else name, place)
+        for m in [] if said is not None else re.finditer(r"['\"]([^'\"\n{}%]*[A-Za-z][^'\"\n{}%]*)['\"]\s*[,+]\s*(?!\s*f?['\"])", source):
             before = source[source.rfind("\n", 0, m.start()) + 1:m.start()]
             passed_on = re.search(r"(\w+)\(\s*$", before)  # In print(show("test", x)), "test" is not printed itself.
             if re.search(r"\bprint\b|\blog(ger|ging)?\.", before) and not (passed_on and passed_on[1] not in ("print", "info", "debug", "warning", "log")):
@@ -572,6 +677,9 @@ def labels(repo: Path, command: str) -> list[str]:
     good = [(not re.search("test", name, re.I), VALIDATION.search(name) is not None, not re.search(SCORE, name, re.I), name, place) for name, place in found.items()
             if len(name) <= MAX_LABEL and RESULT.search(name) and not re.search(r"\btime\b|train", name, re.I)]
     good = [item for item in good if not re.search(r"\bloss|loss\b", item[3], re.I)] or good  # A loss only counts if there is nothing better.
+    if not good:
+        keys = {key: place for place, source in code_of(repo, command) for key in _printed_keys(source)}
+        return [f"{name}   ({place}, a name in what it prints)" for name, place in keys.items()][:15]
     return [f"{name}   ({place})" for *_, name, place in sorted(good, key=lambda item: item[:3])][:15]
 
 
@@ -718,7 +826,7 @@ def notebook(repo: Path, command: str) -> str | None:
 def build(known: dict, repo: Path, paper_text: str, needs: dict, command: str, value: str, quote: str, label: str) -> tuple[dict | None, list[str]]:
     """The claim that a person will be asked about, or what is wrong with the agent's choice."""
     command, given = clean_command(command), str(value)
-    value = given.replace("%", "").replace(",", "").strip()
+    value = re.sub(r"(?<=\d)\s*(?:±|\+/?-|\\pm).*", "", given.replace("%", "").replace(",", "")).strip()  # "83.3±0.4" is 83.3.
     try:
         if not Decimal(value).is_finite():
             raise InvalidOperation
@@ -756,10 +864,11 @@ def build(known: dict, repo: Path, paper_text: str, needs: dict, command: str, v
     if problems:
         return None, problems
     percent = 1 < abs(Decimal(value)) <= 100 and ("%" in given + source or re.search(SCORE, f"{words} {source}", re.I) is not None)
-    book, parts, (folder, run) = notebook(repo, command), label_parts(words, code), placed(repo, command)
+    book, parts, (folder, run), settings = notebook(repo, command), label_parts(words, code), placed(repo, command), defaults(repo, command)
     if book:
         run = f"python {posixpath.relpath('repro_notebook.py', folder or '.')}"
-    chosen_by = "the README" if any(_squeeze(command) in _squeeze(line) for *_, line in _lines(repo)) else "an agent, because the README has no such line"
+    chosen_by = ("the README" if any(_squeeze(command) in _squeeze(line) for *_, line in _lines(repo)) else "the user, in the message"
+                 if _squeeze(asked_command(repo, wanted) or "?") == _squeeze(command) else "an agent, because the README has no such line")
     if folder and not command.startswith("cd "):
         chosen_by += f". The harness added the folder {folder}, where its files are"
     allowed, why = spread(value, line) or (tolerance(value), "")
@@ -769,7 +878,9 @@ def build(known: dict, repo: Path, paper_text: str, needs: dict, command: str, v
         "metric": {"label": " ... ".join(parts), "pattern": pattern(parts), "pick": "last", "percent": percent},
         "value": value, "tolerance": allowed, "tolerance_from": why, "runs": 2, "deterministic": False, "unseeded": True,
         "timeout_s": RUN_SECONDS, "needs": needs, "command_from": chosen_by,
-        "doubt": found and doubt(*found, value, command, words),
+        "claim_from": "an agent, after the user had named the number" if value in asked_numbers(repo, wanted) else "an agent",
+        "defaults": ", ".join(f"{name} {chosen}" for name, chosen in sorted(settings.items(), key=lambda item: item[1].isdigit()))[:120],
+        "doubt": found and doubt(*found, value, command, words, settings),
     }, []
 
 
@@ -780,14 +891,16 @@ def run_line(claim: dict) -> str:
 
 def question(claim: dict, room: int) -> str:
     """What the person reads. The command is always shown whole; the rest gives way to it."""
-    by = "" if claim["command_from"].startswith("the README") else " (not in the README)"
+    by = next((said for start, said in (("the README", ""), ("the user", " (as you asked)")) if claim["command_from"].startswith(start)), " (not in the README)")
     lines = [f"Code: {claim['repo'].removeprefix('https://')}", f"Run{by}: {claim.get('notebook') or run_line(claim)}",
              f"Must give: {claim['value']}, give or take {claim['tolerance']}" + (f" ({why})" if (why := claim["tolerance_from"]) else ""),
              f"Read from: the last number printed after \"{claim['metric']['label']}\""]
-    left = room - len("\n".join(lines)) - 2
-    for name, text in (("Found in", claim["source"]), ("Paper", claim.get("title", ""))):
+    left, more = room - len("\n".join(lines)) - 2, {}
+    for name, text, most in (("Doubtful", claim.get("doubt"), 170), ("Found in", claim["source"], 190), ("Default in the code", claim.get("defaults"), 100), ("Paper", claim.get("title"), 100)):
         if text and left > len(name) + 30:
-            whole = f"{name}: {text}"
-            lines.append(whole if len(whole) <= left else whole[:left - 4] + " ...")
-            left -= len(lines[-1]) + 1
-    return "\n".join(lines)
+            whole, size = f"{name}: {text}", min(left, most)
+            more[name] = whole if len(whole) <= size else whole[:size - 4] + " ..."
+            left -= len(more[name]) + 1
+    if "Default in the code" in more:  # Belongs to the command.
+        lines.insert(2, more.pop("Default in the code"))
+    return "\n".join([*lines, *more.values()])

@@ -102,9 +102,8 @@ def reason_for(edit: dict, last: dict | None) -> str:
     crash = [frame for frame in (last or {}).get("frames", []) if frame["path"]][-1:]
     if not crash or not last["errors"]:
         return ""
-    path, line, code = (crash[0][k] for k in ("path", "line", "code"))
-    hit = path == edit["path"] and any(x.startswith("- ") and code in x for x in changes(edit))
-    return f"{' '.join(last['errors'][-1].split())} ({path} line {line}{'' if hit else ', which this edit does not change'})\n"
+    path, line = crash[0]["path"], crash[0]["line"]
+    return f"{' '.join(last['errors'][-1].split())} ({path} line {line}{'' if edit.get('at_crash') else ', which this edit does not change'})\n"
 
 
 def as_code(text: str) -> str:

@@ -1,0 +1,10 @@
+{"time": "2026-12-23T09:29:42+0000", "event": "triage", "status": "run", "device": "cuda", "reasons": []}
+{"time": "2026-12-23T09:30:01+0000", "event": "claim proposed", "command": "cd TCN/poly_music && python music_test.py", "value": "3.07", "tolerance": "0.031", "source": "PAPER.txt line 297, under 'Table 5: An evaluation of gating in TCN. A plain TCN is comp', column 'TCN': Nottingham (loss) | 3.07 | 3.12 |", "label": "loss:"}
+{"time": "2026-12-23T09:30:29+0000", "event": "decision", "title": "Is this the right claim to check?", "text": "Code: github.com/locuslab/TCN\nRun (not in the README): cd TCN/poly_music && python music_test.py\nMust give: 3.07, give or take 0.031\nRead from: the last number printed after \"loss:\"\nFound in: PAPER.txt line 297, under 'Table 5: An evaluation of gating in TCN. A plain TCN is comp', column 'TCN': Nottingham (loss) | 3.07 | 3.12 |\nPaper: An Empirical Evaluation of Generic Convolutional and Recurrent Networks for Sequence Modeling", "decision": "allow", "hash": "a4a5631ac0ae41c0953f680d777d88df28fca184baf258399f3192fe8454abf4", "edit": null}
+{"time": "2026-12-23T09:30:29+0000", "event": "claim frozen", "value": "3.07", "command": "cd TCN/poly_music && python music_test.py"}
+{"time": "2026-12-23T09:31:02+0000", "event": "environment", "spec": {"pip": ["numpy", "scipy", "torch"], "python": "3.11", "torch_index": "cu128"}}
+{"time": "2026-12-23T09:31:08+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": ["qwen3.5:4b"]}
+{"time": "2026-12-23T09:50:18+0000", "event": "attempt", "number": 1, "code": 0, "problem": "", "seconds": 1033}
+{"time": "2026-12-23T09:50:32+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": ["qwen3.5:4b"]}
+{"time": "2026-12-23T10:09:59+0000", "event": "gpu", "name": "NVIDIA GeForce RTX 4060 Laptop GPU", "free_mib": 7956, "unloaded": []}
+{"time": "2026-12-23T10:29:10+0000", "event": "verdict", "verdict": "did_not_match", "reason": "measured 2.9701, claimed 3.07. That is 0.0999 lower, and up to 0.031 higher or lower is allowed"}

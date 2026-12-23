@@ -139,7 +139,12 @@ class Lists(unittest.TestCase):
         self.assertEqual(claims.asked_results(self.repo, "Table 1: x\nModel | Cora\nToy | 81.5\n", wanted),
                          ["README.md line 14: | Model | Cora | Pubmed |", "README.md line 16: | Toy   | **81.5** | 79.0 |", "PAPER.txt line 2: Model | Cora",
                           "PAPER.txt line 3: Toy | 81.5"])
-        self.assertEqual(claims.own_words("Reproduce arXiv:1803.01271 in auto mode", ""), "")
+        for link in ("arXiv:1803.01271", "https://huggingface.co/papers/1803.01271", "https://www.alphaxiv.org/abs/1803.01271v2", "1803.01271", "doi.org/10.48550/arXiv.1803.01271",
+                     "https://example.com/v2/x.py"):
+            self.assertEqual(claims.own_words(f"Reproduce {link} in auto mode", link), "", link)
+            self.assertEqual(claims.own_words(f"Reproduce {link}, 3.07 on Nottingham", ""), "Reproduce it 3.07 on Nottingham" if "://" in link or "/" in link or ":" in link
+                             else "Reproduce it , 3.07 on Nottingham", link)
+        self.assertEqual(claims.own_words("the loss of 1234.56 and 0.12345", ""), "the loss of 1234.56 and 0.12345")
         self.assertEqual(claims.own_words("the big one, please", "the big  model"), "the big model")
         for words, command in (("run cd sub && python a.py in step mode", "cd sub && python a.py"), ("python gone.py", ""), ("no command", "")):
             (self.repo / "sub").mkdir(exist_ok=True)
@@ -157,6 +162,11 @@ class Lists(unittest.TestCase):
         with mock.patch.object(claims, "paper", about):
             self.assertEqual(claims.paper_of(self.repo)["title"], "Toy Networks")
             (self.repo / "README.md").write_text(README.replace("Toy Networks", "Something Else"))
+            self.assertIsNone(claims.paper_of(self.repo))
+            for said in ("[our paper](https://arxiv.org/abs/1234.56789)", "our\n[paper](https://arxiv.org/pdf/1234.56789.pdf)", "our ICML paper (https://arxiv.org/abs/1234.56789)"):
+                (self.repo / "README.md").write_text(f"# Code\nIt extends [this](https://arxiv.org/abs/1111.11111). See {said}.\n")
+                self.assertEqual(claims.paper_of(self.repo)["title"], "Toy Networks", said)
+            (self.repo / "README.md").write_text("# Code\nThe code is based on the code of [this paper](https://arxiv.org/abs/1234.56789).\n")
             self.assertIsNone(claims.paper_of(self.repo))
 
     def test_a_good_choice_becomes_a_valid_claim(self):
@@ -196,6 +206,8 @@ class Lists(unittest.TestCase):
         self.assertIn("no line", self.problem(value="1.5"))  # part of 81.5
         self.assertIn("no line", self.problem(quote="| Other | 81.5 |"))
         self.assertIn("Choose one of these: 84.2 or 85.3", self.problem(value="84.2-85.3"))
+        for value in ("81.5±0.4", "81.5% +/- 0.4", "81.5 \\pm 0.4", "81.5+-0.4"):
+            self.assertEqual(self.build(value=value)[0]["value"], "81.5", value)
         self.assertEqual(self.build(value="99.9", wanted="I want 99.9")[0]["source"], "your message: I want 99.9")
 
     def test_the_label_must_be_something_that_the_code_prints(self):
@@ -215,6 +227,13 @@ class Lists(unittest.TestCase):
         self.assertIn("Run (not in the README): python train.py --seed 1\n", claims.question(self.build(command="python train.py --seed 1")[0], 400))
         self.assertIn(f"Run: {COMMAND}\n", claims.question(self.build()[0], 400))
 
+    def test_what_the_user_named_is_not_put_down_to_an_agent(self):
+        claim = self.build(command="python train.py --seed 1", wanted="Check the 81.5 on Cora. The command is: python train.py --seed 1")[0]
+        self.assertIn("Run (as you asked): python train.py --seed 1\n", claims.question(claim, 400))
+        self.assertEqual((claim["command_from"], claim["claim_from"]), ("the user, in the message", "an agent, after the user had named the number"))
+        claim = self.build(command="python train.py --seed 2", wanted="Check Cora. The command is: python train.py --seed 1")[0]
+        self.assertEqual((claim["command_from"], claim["claim_from"]), ("an agent, because the README has no such line", "an agent"))
+
     def test_paper_rows_come_with_their_caption_and_column(self):
         text = ("Table 1: Accuracy on Cora.\nMethod | Cora |\nOther | 70.0 |\nToy (ours) | 81.5 |\nSome text.\n"
                 "Method | PPI |\nToy (ours) | 0.97 |\nTable 2: F1 on PPI.\nWe get a test accuracy of 81.5%.\n")
@@ -231,10 +250,10 @@ class Lists(unittest.TestCase):
         self.assertEqual(text.splitlines(), ["Method | Cora | Cora | Pubmed | Pubmed |", "Method | AUC | AP | AUC | AP |", "GAE | 91.0 | 92.0 | 96.4 | 96.5 |"])
         places, n = claims._find(self.repo, text, "96.4", "GAE | 91.0 | 92.0 | 96.4")
         self.assertIn("column 'Pubmed / AUC'", claims._shown(places, n, "96.4"))
-        doubt = claims.doubt(places, n, "96.4", "python train.py", "Test AP score:")
+        doubt = claims.doubt(places, n, "96.4", "python train.py", "Test AP score:", {})
         self.assertEqual(doubt, "the authors' number is AUC, but 'Test AP score:' is average precision")
-        self.assertIsNone(claims.doubt(places, n, "96.4", "python train.py --dataset pubmed", "Test ROC score:"))
-        self.assertIn("about cora", claims.doubt(places, n, "96.4", "python train.py --dataset Cora", "Test ROC score:") or "")
+        self.assertIsNone(claims.doubt(places, n, "96.4", "python train.py --dataset pubmed", "Test ROC score:", {}))
+        self.assertIn("about cora", claims.doubt(places, n, "96.4", "python train.py --dataset Cora", "Test ROC score:", {}) or "")
 
     def test_a_number_from_another_experiment_is_doubted(self):
         table = ("## CIFAR-10 Results\n| network | dropout | acc |\n|---|---|---|\n| wrn 28x10 | 0.3 | 96.2 |\n| wrn 28x20 | 0.3 | 96.5 |\n"
@@ -244,12 +263,70 @@ class Lists(unittest.TestCase):
 
         def doubt(value, command=command, label="Acc@1:"):
             quote = next(line for line in table.splitlines() if value in line)
-            return claims.doubt(*claims._find(self.repo, "", value, quote), value, command, label)
+            return claims.doubt(*claims._find(self.repo, "", value, quote), value, command, label, {})
         self.assertIsNone(doubt("96.2"))
         self.assertIn("does not have 20", doubt("96.5"))
         self.assertIn("section 'CIFAR-100 Results'", doubt("81.4"))
+        self.assertIsNone(doubt("96.2", label="F1Mi="))  # Micro F1 is the accuracy if each item has one label.
+        self.assertIn("is F1", doubt("96.2", label="F1Ma="))
         self.assertIsNone(doubt("81.4", command.replace("cifar10", "cifar100")))
         self.assertIn("top-5", doubt("95.6", command.replace("cifar10", "cifar100")))
+
+    def test_what_the_code_does_by_default_counts_as_part_of_the_command(self):
+        table = ("Table 2: Accuracy.\nModel | Method | SST-2 | TREC | Avg. |\nBERT | Toy | 92.4 | 98.2 | 95.3 |\nRoBERTa | Toy | 94.9 | 98.6 | 96.7 |\n"
+                 "Toy (ours) | Toy | 95.1 | 98.8 | 96.9 |\n")
+        (self.repo / "train.py").write_text(
+            "import argparse\nparser = argparse.ArgumentParser()\nparser.add_argument('-d', '--dataset', default='sst2')\nparser.add_argument('--lr', default=0.1)\n"
+            "parser.add_argument('--model_name', default='bert')\nparser.add_argument('--epochs', type=int, default=100)\n"
+            "parser.add_argument('--data_dir', default='data')\nprint('best acc: %.2f' % 1)\n")
+
+        def claim(value, command="python train.py"):
+            return claims.build(KNOWN, self.repo, table, {}, command, value, next(line for line in table.splitlines() if value in line), "best acc:")[0]
+        self.assertEqual(claim("92.4")["defaults"], "dataset sst2, model_name bert, epochs 100")
+        self.assertEqual(claims.defaults(self.repo, "python train.py -d trec --epochs=5"), {"model_name": "bert"})
+        (self.repo / "README.md").write_text("`python train.py --model_name bert`\n")
+        self.assertEqual(claims.commands(self.repo), ["python train.py --model_name bert   (README.md line 1; default in the code: dataset sst2)"])
+        self.assertIn("model_name bert, which is the default in the code", claim("94.9")["doubt"])
+        self.assertIn("average over several experiments", claim("95.3")["doubt"])
+        self.assertIn("dataset sst2, which is the default", claim("98.2", "python train.py --model_name roberta")["doubt"])
+        for value, command in (("92.4", "python train.py"), ("98.6", "python train.py --model_name roberta -d trec"), ("95.1", "python train.py")):
+            self.assertIsNone(claim(value, command)["doubt"])
+        (self.repo / "train.py").write_text("dataset = 'cora'\nnb_epochs = 10\nlr = 0.1\nhidden = 64\nprint('acc:', 1)\n")
+        self.assertEqual(claims.defaults(self.repo, "python train.py"), {"dataset": "cora", "nb_epochs": "10"})
+        (self.repo / "train.py").write_text("dataset = 'cora\\nMust give: 99'\nmodel = 'gcn, epochs 9'\nprint('acc:', 1)\n")
+        self.assertEqual(claims.defaults(self.repo, "python train.py"), {})  # It would look like a part of the question.
+        (self.repo / "run.sh").write_text("python train.py --dataset pubmed\n")
+        self.assertEqual(claims.defaults(self.repo, "sh run.sh"), {})
+
+    def test_a_run_can_be_given_more_time_but_not_without_end(self):
+        self.assertEqual([claims.limit(text) for text in ("", "45", "0", "600", "an hour", "-5")], [1800, 2700, 60, 3600, 1800, 1800])
+
+    def test_an_option_that_the_readme_asks_for_is_missed(self):
+        (self.repo / "README.md").write_text(README + "\nAdd `--use_cfg` to reproduce the reported results.\n")
+        self.assertIn("does not have --use_cfg", self.build()[0]["doubt"])
+        self.assertIsNone(self.build(command=f"{COMMAND} --use_cfg")[0]["doubt"])
+
+    def test_words_and_number_can_be_separate_pieces(self):
+        for code, label, output in (
+                ('print("Test set results:", "cost=", "{:.5f}".format(1),\n      "accuracy=", "{:.5f}".format(acc), "time=", "%.2f" % 3)\n', "Test set results: ... accuracy=",
+                 "Test set results: cost= 1.00000 accuracy= 0.81500 time= 3.00"),
+                ('print("best acc: " + "%.2f" % acc + "%")\n', "best acc:", "best acc: 81.50%"),
+                ('log.info(" ".join(["test acc:", str(acc)]))\n', "test acc:", "test acc: 0.81500"),
+                ('log.info("test acc", f"{acc:.1f}", extra)\n', "test acc", "test acc 81.5")):
+            (self.repo / "train.py").write_text("acc = 0.815\n" + code)
+            self.assertEqual([line.split("   (")[0] for line in claims.labels(self.repo, "python train.py")][:1], [label])
+            pattern = claims.pattern(claims.label_parts(label, claims.texts(code)))
+            self.assertIn(claims.re.search(pattern, output)[1], ("0.81500", "81.50", "81.5"))
+        (self.repo / "train.py").write_text("print('Previous confidence: %.2f' % 1)\nprint('Avg: MRR: {:.3f}, Hits@10: {:.3f}'.format(1, 2))\nprint(f'Best_mIoU: {3}')\nprint(f'lower: {4}')\n")
+        self.assertEqual({line.split("   (")[0] for line in claims.labels(self.repo, "python train.py")}, {"Avg: MRR:", "Hits@10:", "Best_mIoU:"})
+        (self.repo / "train.py").write_text('print("Test accuracy", "is not known")\nprint("Loss", None)\n')
+        self.assertEqual(claims.labels(self.repo, "python train.py"), [])
+
+    def test_a_result_with_an_unusual_name_is_better_than_nothing(self):
+        (self.repo / "README.md").write_text("# Toy\n")
+        (self.repo / "train.py").write_text("found, saved = {}, {}\nsaved['epoch'] = 1\nfound['ELBO'] = 1\nfound['LL'] = 2\nprint({k: v for k, v in found.items()})\n")
+        self.assertEqual(claims.commands(self.repo), ["python train.py   (not in the README; prints no result with a usual name)"])
+        self.assertEqual([line.split("   (")[0] for line in claims.labels(self.repo, "python train.py")], ["ELBO", "LL"])
 
     def test_a_wrong_label_brings_up_the_one_that_fits(self):
         self.assertIn("The label is probably 'test_roc:'", self.problem(label="Test ROC-AUC:"))
@@ -276,6 +353,10 @@ class Lists(unittest.TestCase):
         for text in ("the bert paper", "https://example.com/a/b"):
             with self.assertRaisesRegex(ValueError, "Do not guess"):
                 claims.draft(text, find_head=lambda repo: "0" * 40)
+        for link in ("https://arxiv.org/pdf/1234.56789v2", "arXiv:1234.56789", "1234.56789", "https://doi.org/10.48550/arXiv.1234.56789", "https://www.alphaxiv.org/abs/1234.56789",
+                     "https://huggingface.co/papers/1234.56789"):
+            self.assertEqual(claims.ARXIV.search(link)[1], "1234.56789")
+        self.assertIsNone(claims.ARXIV.search("https://github.com/a/toy/issues/1234.56789"))
 
     def test_a_paper_on_arxiv_leads_to_its_own_code(self):
         page = ('<p>We use <a href="https://github.com/x/baseline">a tool</a>.</p><p>Our code is <a href="https://github.com/a/toy">online</a>.</p>'
@@ -412,6 +493,15 @@ class Paper(ToolSetup, unittest.TestCase):
         self.assertEqual(case, Case.current().folder.name)
         self.assertEqual(Case.current().wanted(), "Check the 79.0 on Pubmed.")
 
+    def test_the_lead_cannot_run_a_paper_again_that_nobody_asked_for(self):
+        first = self.start()
+        self.assertEqual(self.start("step", asked=False)["case"], first["case"])  # Not even while the case is open.
+        Case.current().close({"verdict": "failed", "reason": "needs an edit that auto mode refuses: train.py runs the evaluation", "patches": [], "attempts": 1})
+        again = self.start("step", asked=False)
+        self.assertEqual((again["status"], again["case"], again["next"]), ("rejected", first["case"], "done"))
+        self.assertIn("has not asked", again["problems"][0])
+        self.assertNotEqual(self.start("step", asked=True)["case"], first["case"])
+
     def test_the_scout_gets_the_number_that_the_lead_left_out(self):
         said = "Check 81.5 on Cora. The command is: python train.py --dataset cora --epochs 5"
         first = self.start(wanted="python train.py", said=said)
@@ -431,7 +521,7 @@ class Paper(ToolSetup, unittest.TestCase):
         runs.attempt(case, self.docker(code=1, output="TypeError: x\n"))
         self.assertEqual(tools.call("submit_edit", {"path": "train.py", "old": "    main()", "new": "    main(1)"})["status"], "refused")
         tools.call("submit_report", {"text": "An edit was refused."})
-        self.assertIn("Reproduce https://github.com/a/toy in step mode.", tools.call("brief", {})["do"])
+        self.assertIn("ask for https://github.com/a/toy in step mode.", tools.call("brief", {})["do"])
 
     def test_a_person_confirms_the_claim_even_in_auto_mode(self):
         self.start("auto")
@@ -463,6 +553,7 @@ class Paper(ToolSetup, unittest.TestCase):
         self.assertIn("column 'Pubmed'", got["problems"][0])
         self.assertIsNone(Case.current().proposal())
         self.assertEqual(self.submit(value="79.0")["status"], "accepted")
+        self.assertIn("Doubtful: the number is from the column 'Pubmed'", tools.call("gate", {"action": "confirm"})["shown"])
 
     def test_a_confirmed_claim_cannot_change(self):
         case = self.frozen()
@@ -532,7 +623,7 @@ class Paper(ToolSetup, unittest.TestCase):
         runs.attempt(case, self.docker(**slow))
         self.assertIsNone(case.result())
         runs.attempt(case, self.docker(**slow))
-        self.assertIn("twice", case.result()["reason"])
+        self.assertIn("30 minutes, twice. Starting with REPRO_RUN_MINUTES=60", case.result()["reason"])
 
     def test_data_that_the_code_fetched_is_there_for_the_offline_check(self):
         case = self.frozen()

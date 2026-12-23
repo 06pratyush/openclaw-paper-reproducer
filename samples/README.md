@@ -4,8 +4,9 @@ Every official run is here, whatever came out. All of them ran on a laptop with 
 
 ## Papers that came as a link
 
-23 December 2026. Nobody had prepared a claim for these four. Each run started with one message, `Reproduce <link> in auto mode.`, and an agent looked for a
-result to check. The first runs showed faults in the harness. After those were fixed, all four were run once more.
+23 December 2026. Nobody had prepared a claim for these papers. Each run started with one message, `Reproduce <link> in auto mode.`, and an agent looked for a
+result to check. The first runs of four papers showed faults in the harness. After those were fixed, the four were run once more, and then
+[three new ones](#papers-picked-by-a-rule).
 
 **Who confirmed the claims.** The reports say "confirmed by a person". In these runs it was Claude, the AI that helped to build this project, by a rule
 written down beforehand: allow a suggestion if its command, number and label belong to the same experiment. Otherwise deny it, and say once what to check instead.
@@ -38,7 +39,7 @@ Announced [before they started](https://github.com/06pratyush/openclaw-paper-rep
 | [`gcnii`](gcnii-auto-3/report.md) | `1c7ecfe` | Reproduced | 85.4 | 85.5 ±0.86 | 1 | 492 s |
 | [`hgcn`](hgcn-auto-2/report.md) | `1c7ecfe` | Reproduced | 93.985 | 93.79 ±0.938 | 2 | 288 s |
 | [`tcn`](tcn-auto-3/report.md) | `1c7ecfe` | Not attempted | none | 0.1767 | 0 | 41 s |
-| `tcn`, told what to check | `1c7ecfe` | No result: cut off after 14 minutes | none | 3.07 ±0.031 | | |
+| [`tcn`, told what to check](tcn-step/report.md) | `1c7ecfe` | No result: cut off after 14 minutes | none | 3.07 ±0.031 | | |
 
 - **They say little about papers that nobody has tried**, because the harness was changed for these very papers before they were run again.
 - **`dgi`** sets no random seed, so its result moves. The four times it ran on this laptop it gave 80.6, 81.2, 82.0 and 81.5. All are below the paper's 82.3,
@@ -46,17 +47,18 @@ Announced [before they started](https://github.com/06pratyush/openclaw-paper-rep
 - **`tcn`.** The first suggestion was wrong and was denied: 0.1767 is the error of always guessing 1, and not a result of the network. Told what to check, the
   number now arrived. But the second message named no mode, and the case went on in step mode. Claude also allowed the runs that step mode asks about.
 - **`tcn`, cut off.** OpenClaw takes a tool that says nothing for 15 minutes for a stuck one, and stops it. Our plugin gave no sign of life while a paper's code ran, so
-  no run of more than 15 minutes could ever finish. No earlier paper had needed that long. This is a fault of this project.
+  no run of more than 15 minutes could ever finish. No earlier paper had needed that long. This is a fault of this project. Its report says "abandoned", because
+  the next paper was started before this case had an end.
 
 ### Papers picked by a rule
 
-Announced here before they start. The runs above say little about papers that nobody has tried, so three more were picked, by a rule that was written down before
-anyone looked:
+The runs above say little about papers that nobody has tried, so three more were picked, by a rule that was written down before anyone looked, and
+[announced before they started](https://github.com/06pratyush/openclaw-paper-reproducer/commit/ce59db0):
 
 - GitHub's search for a topic, sorted by stars: `topic:<topic> arxiv in:readme language:Python size:<20000 stars:>100`.
 - From each list, the first repo that is the authors' own code for one paper and seems to fit the conditions in our README, judged only by its front page and its
   file names. Its code was neither opened nor run for this project.
-- Each one is run once in auto mode, with `Reproduce <link> in auto mode.`, from the commit that adds this announcement. Claude answers the question about the claim, as
+- Each one is run once in auto mode, with `Reproduce <link> in auto mode.`, from the commit with the announcement. Claude answers the question about the claim, as
   above. The harness is not changed between them, and every record is added here, whatever it shows.
 
 | Topic | Picked | Passed over |
@@ -66,7 +68,44 @@ anyone looked:
 | `text-classification` | [Dual Contrastive Learning](https://github.com/hiyouga/Dual-Contrastive-Learning), 16th | Lists, toolkits, unofficial code, and two that need data or models fetched by hand |
 | `time-series-forecasting` | None of 22 | The authors' own code there needs data fetched by hand, or a 7B language model. The rest are libraries, pretrained models and unofficial copies |
 
-After them, `tcn` is run again, because its second run was cut off.
+After them, `tcn` was run again, because its second run was cut off.
+
+| Case | Commit | Verdict | Measured | Claimed | Attempts | Start to verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| [`graphmae`](graphmae-auto/report.md) | `ce59db0` | Not attempted | none | 84.2 ±0.84 | 0 | 53 s |
+| [`graphmae`, told what to check](graphmae-auto-2/report.md) | `ce59db0` | Failed | none | 84.2 ±0.84 | 6 | 340 s |
+| [`s-vae`](s-vae-pytorch-auto/report.md) | `ce59db0` | Not attempted | none | none found | 0 | 57 s |
+| [`s-vae`, told what to check](s-vae-pytorch-auto-2/report.md) | `ce59db0` | Did not match | -142.29 | -108.43 ±1.084 | 1 | 363 s |
+| [`dual-contrastive-learning`](dual-contrastive-learning-auto/report.md) | `ce59db0` | Not attempted | none | 95.93 ±0.959 | 0 | 53 s |
+| [`dual-contrastive-learning`, told what to check](dual-contrastive-learning-auto-2/report.md) | `ce59db0` | Reproduced | 92.31 | 92.40 ±0.924 | 1 | 5135 s |
+| [`tcn`, told what to check](tcn-auto-4/report.md) | `ce59db0` | Did not match | 2.97 | 3.07 ±0.031 | 1 | 3568 s |
+
+- **The scout alone was right for none of the three.** Two suggestions were denied, and for `s-vae` it found nothing. Told once which number and command to check, it got all three
+  through the harness's checks.
+- **`graphmae`.** The suggested command left out `--use_cfg`, without which the script does not use the paper's settings, so it was denied. Then no attempt got past the install.
+  The repo asks for `pyyaml==5.4.1`, which pip can no longer build. The agents tried four versions of Cython and then setuptools. None of that can help, because pip builds each
+  package on its own. The error that they were shown did not name the package that failed. The harness names it now, and asks PyPI which versions come ready-made.
+  But `graphmae` was not run again. It would probably not have got much further: it needs DGL for the GPU, and the site that pip got it from is gone.
+- **`s-vae`.** The scout found nothing, because the code prints the result only as `LL`, for log-likelihood. Told what to check, the example ran, and gave a far worse number than the paper.
+  This says something about the example, which trains for one epoch, and nothing about the paper, which trains until the result stops improving. Claude overlooked that. By the rule
+  above, this claim should have been denied. The harness had doubted it once, because the command does not name the row of the table that the number is from. But only the scout got
+  to see that. The question shows such a doubt now.
+- **`dual-contrastive-learning`.** The first suggestion paired the average over five datasets with a command that trains on one, so it was denied. The README names no command for a single result.
+  Claude gave one with the settings of the paper: 30 epochs, batches of 64, a learning rate of 2e-5. It ran at the first attempt, and
+  both checks came close too, with 92.09 and 92.53. The authors' code tests after every epoch and prints the best of its 30 results. So that is the number compared here.
+- **`tcn`.** This time all three runs trained to the end, for 17 to 19 minutes each. They gave a loss of 3.00, 2.98 and 2.96. A lower loss is better, so the authors' code now does better
+  than their paper says. That is a miss all the same: the number in the paper is not the one that the code gives.
+
+**Tests after these runs.** The harness was then changed because of what they had shown. To try the new version, it got a link to a paper that had not been run here, though Claude had
+read its code: [GRACE](https://github.com/CRIPAC-DIG/GRACE), four times. The code was still changing between the tests, so these are no official runs, and there is no record of them here.
+
+- The scout found a right number by itself every time that the user had asked, 83.2 or 83.3. Then `train.py` crashed, because it was written for an older PyTorch Geometric.
+- **Twice in auto mode:** failed. The fix is an edit to `train.py`, and auto mode refuses it, because that script also does the scoring. The first edit that the agents suggested was
+  wrong anyway, and the second was right. After the first failure, the lead opened the paper again by itself, which hid the verdict from the user. The harness does not allow that any more.
+- **Twice in step mode:** in the first one, the agents asked twice for a version that was installed already, and suggested an edit that would have dropped a step of the data preparation.
+  Claude said no. Since then, the harness shows the fixer what the installed function takes, and sends an edit back if it drops an argument. In the second one, the right edit came
+  up for approval. Claude stopped there, because that decision belongs to a person. So nobody has taken this paper through the harness to the end yet.
+- By hand, in the same container and with that one line changed, the code gave 83.5, 83.4, and offline 83.9 and 83.9.
 
 ## Prepared papers
 
@@ -93,8 +132,8 @@ After them, `tcn` is run again, because its second run was cut off.
 ## How to read this
 
 - None of these papers is a random sample. The prepared ones were chosen to show different outcomes, and the harness and prompts were developed on them. The
-  four links were picked before their first run. `dgi` and `gcnii` had never been opened, for `tcn` the harness had once listed the commands, and `hgcn` had been
-  used in development. The results are not a success rate.
+  first four links were picked before their first run. `dgi` and `gcnii` had never been opened, for `tcn` the harness had once listed the commands, and `hgcn` had been
+  used in development. The three papers picked by a rule are the only ones that the harness had never met, and three are too few for a success rate.
 - Docker layers, datasets and models were mostly on the machine already. A first run takes longer. The second `whisper` run had to
   download PyTorch again after it added FFmpeg.
 - "In short" at the end of each report was written by the local model and is published unedited. Everything above it comes from the harness.

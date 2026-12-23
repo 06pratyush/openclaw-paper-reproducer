@@ -1,0 +1,61 @@
+{
+  "case": "resnet20-step-20261222-153156",
+  "verdict": "failed",
+  "reason": "a person said no at: Run the final check",
+  "claim": {
+    "id": "resnet20",
+    "shows": "Approval gate: the evaluation script needs an edit before it can run",
+    "title": "Deep Residual Learning for Image Recognition",
+    "paper": "https://arxiv.org/abs/1512.03385",
+    "source": "README table: ResNet20, 8.27% test error, so 91.73% accuracy",
+    "repo": "https://github.com/akamaster/pytorch_resnet_cifar10",
+    "commit": "d5489e8995e81e91ce6b1d69dcc98ad579b0b153",
+    "command": "python -u trainer.py --arch=resnet20 --evaluate --resume=pretrained_models/resnet20-12fca82f.th",
+    "eval_files": [
+      "trainer.py"
+    ],
+    "cache_dirs": [
+      "data"
+    ],
+    "downloads": [
+      {
+        "path": "data/cifar-10-python.tar.gz",
+        "sha256": "6d958be074577803d12ecdefd02955f39262c83c16fe9348329d7fe0b5c001ce",
+        "url": "https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz"
+      }
+    ],
+    "metric": {
+      "pattern": "^ \\* Prec@1 (\\d+\\.\\d+)"
+    },
+    "value": "91.73",
+    "tolerance": "0.1",
+    "runs": 2,
+    "deterministic": true,
+    "timeout_s": 600,
+    "needs": {
+      "vram_mib": 1500,
+      "ram_mb": 4000,
+      "download_mb": 170
+    },
+    "mode": "step"
+  },
+  "environment": {
+    "pip": [
+      "torch",
+      "torchvision"
+    ],
+    "python": "3.11",
+    "torch_index": "cu128"
+  },
+  "patches": [
+    {
+      "path": "trainer.py",
+      "old": "            args.start_epoch = checkpoint['epoch']\n            best_prec1 = checkpoint['best_prec1']\n            model.load_state_dict(checkpoint['state_dict'])\n            print(\"=> loaded checkpoint '{}' (epoch {})\"\n                  .format(args.evaluate, checkpoint['epoch']))",
+      "new": "            args.start_epoch = checkpoint.get('epoch', 0)\n            best_prec1 = checkpoint.get('best_prec1', 0)\n            model.load_state_dict(checkpoint['state_dict'])\n            print(\"=> loaded checkpoint '{}'\".format(args.resume))",
+      "action": "gate",
+      "category": "evaluation"
+    }
+  ],
+  "attempts": 2,
+  "attempt_seconds": 30
+}

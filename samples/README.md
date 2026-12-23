@@ -1,6 +1,6 @@
 # Official runs
 
-Every official run is here, whatever came out. All of them ran on a laptop with an 8 GB RTX 4060, from a fresh clone, with the agents on `qwen3.5:4b`.
+Every official run is here, whatever came out. All of them ran on a laptop with an 8 GB RTX 4060, from a clean clone, with the agents on `qwen3.5:4b`.
 
 ## Papers that came as a link
 
@@ -109,18 +109,25 @@ read its code: [GRACE](https://github.com/CRIPAC-DIG/GRACE), four times. The cod
 
 ## Prepared papers
 
-22 December 2026. These five come with a claim file. Each run started with `Reproduce <name> in auto mode.`
+22 December 2026. These five come with a claim file. Each run started with `Reproduce <name> in auto mode.` Then the author ran `resnet20` in step mode, once on the same day and once
+on 23 December.
 
 | Case | Commit | Verdict | Measured | Claimed | Attempts | Start to verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | [`sgc`](sgc-auto/report.md) | `c47ccc2` | Reproduced | 81.03 | 81.0 ±0.5 | 2 | 87 s |
 | [`pygcn`](pygcn-auto/report.md) | `c47ccc2` | Did not match | 82.97 | 81.5 ±0.5 | 1 | 58 s |
 | [`resnet20`](resnet20-auto/report.md) | `c47ccc2` | Failed | none | 91.73 ±0.1 | 1 | 61 s |
+| [`resnet20`, step mode](resnet20-step/report.md) | `71e194d` | Failed | none | 91.73 ±0.1 | 2 | 349 s |
+| [`resnet20`, step mode, second run](resnet20-step-2/report.md) | `deaeb42` | Reproduced | 91.73 | 91.73 ±0.1 | 2 | 262 s |
 | [`slicegpt-6b7`](slicegpt-6b7-auto/report.md) | `c47ccc2` | Not attempted | none | 11.90 ±0.12 | 0 | under 1 s |
 | [`whisper`](whisper-auto/report.md) | `c47ccc2` | Failed | none | 4.26 ±0.1 | 6 | 342 s |
 | [`whisper`, second run](whisper-auto-2/report.md) | `af52112` | Reproduced | 4.28 | 4.26 ±0.1 | 4 | 1046 s |
 
 - **`resnet20`** is meant to fail in auto mode: the paper's evaluation script needs an edit, and auto mode refuses such edits.
+- **`resnet20`, step mode.** Here the author of this project answered every question, and not Claude. In the first run, the repaired code ran and printed 91.730, but the final check was
+  answered with Deny. Without that check there is no verdict on the number, so the case counts as failed. In the second run the author approved an edit of the same kind, and the
+  final check. The checkpoint does not say in which epoch it was saved, so the script now takes 0 instead of crashing. How it computes the accuracy did not change. Both offline
+  runs gave 91.730.
 - **`pygcn`** ran cleanly three times, with 83.4, 84.1 and 81.4. The mean is above the claim by more than the allowed gap, which counts as a miss.
 - **`whisper`, first run,** was expected to be reproduced. The agents lost three attempts on installs that failed, then added
   what was missing one package at a time, and ran out of attempts with only FFmpeg left to add. Its report says that adding

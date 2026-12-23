@@ -126,7 +126,8 @@ python3 -m repro setup                 # picks the best model that fits, writes 
 bash openclaw/run.sh chat              # starts OpenClaw and opens the chat
 ```
 
-When the bottom of the chat says `gateway connected | idle`, type `Reproduce sgc in step mode.`, or send a link. Approval questions
+When the bottom of the chat says `gateway connected | idle`, type `Reproduce sgc in step mode.`, or send a link. In the old Windows console, paste it with a
+right-click, because Ctrl+V does nothing there. In Windows Terminal, Ctrl+V works. Approval questions
 appear in the chat. **Deny** is preselected: press ↑ and Enter to allow. A question that nobody answers within 10 minutes ends the
 case, and is never taken as a yes. Type `/new` before the next paper, because a long chat confuses a small model.
 
@@ -230,16 +231,20 @@ After these, `tcn` was run once more, because its second run had been cut off. I
 In all runs of papers from a link Claude, and not a person, answered the claim question. The harness was changed again after them, because of what they showed.
 How it did on one more paper, in tests, is told [here](samples/README.md#papers-picked-by-a-rule).
 
-**Prepared papers**, in auto mode:
+**Prepared papers**, in auto mode unless it says step mode:
 
 | Paper | Verdict | Measured | Claimed |
 | --- | --- | --- | --- |
 | `sgc` | Reproduced | 81.03 | 81.0 ±0.5 |
 | `pygcn` | Did not match | 82.97 | 81.5 ±0.5 |
 | `resnet20` | Failed, because auto mode refuses the edit it needs | none | 91.73 ±0.1 |
+| `resnet20`, step mode, first run | Failed: the person said no to the final check | none | 91.73 ±0.1 |
+| `resnet20`, step mode, second run | Reproduced, after a person approved the edit | 91.73 | 91.73 ±0.1 |
 | `slicegpt-6b7` | Not attempted, because it does not fit the GPU | none | 11.90 ±0.12 |
 | `whisper`, first run | Failed: out of attempts, one package short | none | 4.26 ±0.1 |
 | `whisper`, second run, on improved code | Reproduced | 4.28 | 4.26 ±0.1 |
+
+In the two step mode runs the author of this project answered every question, and not Claude.
 
 [samples/](samples/README.md) has the full record of each run and what these results do and do not show.
 

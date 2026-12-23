@@ -118,8 +118,18 @@ export default definePluginEntry({
 
     const reply = (result: unknown) => ({ content: [{ type: "text", text: JSON.stringify(result, null, 1) }], details: { result } });
 
+    // What the user has written since the last case was opened, by session, because /new starts one in the same chat. When a small
+    // model passed on "3.07 on Nottingham, the command is ...", only the command arrived. So the harness gets the words themselves.
+    const said = new Map<string, { words: string[]; used: boolean }>();
+    api.on("before_agent_run", (event, context) => {
+      if (context.agentId !== "lead" || (context.inputProvenance?.kind ?? "external_user") !== "external_user") return;
+      const session = context.sessionId ?? "";
+      const chat = said.get(session);
+      said.set(session, { words: [...(chat && !chat.used ? chat.words : []), event.prompt], used: false });
+    });
+
     for (const [name, tool] of Object.entries(describe(papers))) {
-      const make = (agent: string) => {
+      const make = (agent: string, session: string) => {
         const allowed = tool.agents.includes(agent);
         // A sub-agent only gets tools its caller also had when it was spawned. So the lead must be offered
         // all of them, and the ones that are not its job refuse to run.
@@ -141,11 +151,16 @@ export default definePluginEntry({
             answers.delete(id);
             // For the lead, this answers only when no run is going on, so there is nothing for it to ask twice.
             if (name === "status" && agent === "lead") return reply(await harness("brief", { wait: true }, signal));
+            if (name === "start") {
+              const chat = said.get(session);
+              if (chat) chat.used = true;
+              return reply(await harness("start", { ...(params as object), said: chat?.words.join("\n") ?? "" }, signal));
+            }
             return reply(await harness(name, params, signal));
           },
         };
       };
-      api.registerTool((context) => make(context.agentId ?? "") as never, { name: `repro_${name}` });
+      api.registerTool((context) => make(context.agentId ?? "", context.sessionId ?? "") as never, { name: `repro_${name}` });
     }
 
     // A small model sometimes ends its turn with its step still open: the lead when an agent comes back with
@@ -155,11 +170,13 @@ export default definePluginEntry({
     let ended = 0; // sub-agents that came back, so that the lead is sent on after each one
     let unasked = false; // a question reached nobody, so the lead has to stop and say so
     let reminded = false; // the lead was told that it had not answered
+    let told = ""; // the case whose verdict the user has heard
     const agents = ["scout", "reader", "fixer", "reporter"];
     const openStep = async () => {
       const now = await harness("brief", {});
       // The agent whose turn it is, or a step of the lead's own: confirm, attempt, verify, done.
-      return { owner: now.next === "report" ? "reporter" : now.next, do: now.do, key: `${now.case} ${now.next} ${now.attempts} ${ended}` };
+      const owner = now.next === "report" ? "reporter" : now.next;
+      return { owner, do: now.do, mustSay: (now.must_say ?? []) as string[], key: `${now.case} ${now.next} ${now.attempts} ${ended}` };
     };
     api.on("subagent_spawned", (event) => {
       working.add(event.childSessionKey);
@@ -177,18 +194,23 @@ export default definePluginEntry({
 
     // In Telegram, OpenClaw offers NO_REPLY to an agent that has nothing to say. It sends nothing, so a small model that
     // picks it leaves the user without an answer, or without the verdict.
-    const isSilent = (messages: unknown[] = []) => {
+    const lastWords = (messages: unknown[] = []) => {
       const last = (messages as { role?: string; content?: unknown }[]).findLast((m) => m?.role === "assistant");
       const parts = Array.isArray(last?.content) ? last.content : [{ type: "text", text: last?.content }];
-      return parts.filter((p) => p?.type === "text").map((p) => p.text ?? "").join("").trim().toUpperCase() === "NO_REPLY";
+      return parts.filter((p) => p?.type === "text").map((p) => p.text ?? "").join("").trim();
     };
-    const whatTheLeadMissed = async (silent: boolean, runId?: string) => {
+    const whatTheLeadMissed = async (words: string, runId?: string) => {
+      const silent = words.toUpperCase() === "NO_REPLY";
       if (unasked || !(onCase || silent)) return;
       const step = await openStep();
       // An agent still counts as working while the lead gets its result, so that only matters if the step is an agent's.
       if (working.size && agents.includes(step.owner)) return;
       if (step.owner === "wait") return; // Whoever started that run goes on with the case.
       if (onCase && step.owner && step.owner !== "done") return { text: `This case is not finished. ${step.do}`, key: step.key };
+      // The user must get the verdict and the measured number, and not what a small model remembers of them. After that, they can
+      // ask about anything.
+      if (step.mustSay.every((part) => words.toLowerCase().includes(part.toLowerCase()))) told = step.key;
+      if (onCase && !silent && told !== step.key) return { text: `What you told the user is not exact. ${step.do}`, key: `exact ${step.key}` };
       if (!silent || reminded) return; // A second silence is taken as meant.
       const text = onCase
         ? `The user got no answer, because NO_REPLY sends nothing. ${step.do}`
@@ -203,8 +225,7 @@ export default definePluginEntry({
       const revise = (instruction: string, idempotencyKey: string) =>
         ({ action: "revise" as const, reason: "This is not finished.", retry: { instruction, idempotencyKey } });
       if (context.agentId === "lead") {
-        const silent = event.lastAssistantMessage?.trim().toUpperCase() === "NO_REPLY" || isSilent(event.messages);
-        const missed = await whatTheLeadMissed(silent, event.runId);
+        const missed = await whatTheLeadMissed(event.lastAssistantMessage?.trim() || lastWords(event.messages), event.runId);
         return missed && revise(missed.text, missed.key);
       }
       if (!agents.includes(context.agentId ?? "")) return;
@@ -219,9 +240,9 @@ export default definePluginEntry({
       if (context.agentId !== "lead" || !context.sessionKey || !event.success) return;
       const session = { agentId: "lead", sessionKey: context.sessionKey };
       const expectedTarget = await api.runtime.system.captureSessionEventTarget(session.agentId, session.sessionKey);
-      const silent = isSilent(event.messages);
-      const missed = await whatTheLeadMissed(silent, event.runId);
-      reminded = silent;
+      const words = lastWords(event.messages);
+      const missed = await whatTheLeadMissed(words, event.runId);
+      reminded = words.toUpperCase() === "NO_REPLY";
       if (!missed) return;
       onCase = false; // The next call for the case sets it again.
       const receipt = api.runtime.system.enqueueSessionEvent(missed.text, { ...session, expectedTarget, idempotencyKey: missed.key });

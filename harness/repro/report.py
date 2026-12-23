@@ -10,11 +10,11 @@ from pathlib import Path
 
 from . import claims
 from .case import Case, changes
-from .verdict import places
+from .verdict import apart, shown
 
 VERDICTS = {"reproduced": "Reproduced", "did_not_match": "Did not match", "failed": "Failed", "not_attempted": "Not attempted"}
 # Told to the agents in words: a small model that only saw "reproduced" wrote that a bug had been reproduced.
-MEANING = {"reproduced": "The paper's result was confirmed: its code gives the claimed number.",
+MEANING = {"reproduced": "The paper's result was confirmed: its code gives the claimed number, within the allowed gap.",
            "did_not_match": "The code runs, but gives a different number than the paper claims.",
            "failed": "No number was measured, so the paper's result is neither confirmed nor refuted.",
            "not_attempted": "Nothing was run, so the paper's result is neither confirmed nor refuted."}
@@ -23,6 +23,10 @@ NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)*(?!\w)")
 
 def name(package: str) -> str:
     return re.split(r"[\[=<>~! ]", package)[0].lower().replace("_", "-")
+
+
+def sentence(text: str) -> str:
+    return text[:1].upper() + text[1:] + "." * (not text.endswith((".", "?", "!")))
 
 
 def _time(seconds: int) -> str:
@@ -121,14 +125,13 @@ def steps(case: Case) -> list[str]:
 
 def facts(result: dict) -> str:
     claim, environment = result["claim"], result["environment"] or {}
-    show = places(claim["tolerance"])
     rows = [("Paper", claim["paper"]), ("Code", f"{claim['repo']} at `{claim['commit'][:12]}`"), ("Command", f"`{claims.run_line(claim)}`"),
             ("Claimed", f"{claim['value']}, allowed gap {claim['tolerance']}" + (f", {why}" if (why := claim.get("tolerance_from")) else ""))]
     if claim.get("open"):
         rows += [("Claim found in", claim["source"]), ("Claim chosen by", "an agent, then confirmed by a person"),
                  ("Command chosen by", claim["command_from"]), ("Read from the output", f"the last number after `{claim['metric']['label']}`")]
     if "measured" in result:
-        rows += [("Measured", f"{float(result['measured']):.{show}f}, gap {float(result['gap']):+.{show}f}"),
+        rows += [("Measured", f"{shown(result['measured'], claim)}, {apart(result['gap'], claim)}{' than claimed' if float(result['gap']) else ' as claimed'}"),
                  ("Offline runs", ", ".join(result["values"]))]
     rows += [("Attempts before the check", f"{result['attempts']}, {_time(result['attempt_seconds'])}"),
              ("Mode", claim["mode"])]
@@ -142,7 +145,7 @@ def facts(result: dict) -> str:
             rows.append(("System packages", " ".join(environment["apt"])))
     if result.get("gpu"):
         rows.append(("GPU", result["gpu"]["name"]))
-    lines = [f"# {claim['id']}: {VERDICTS[result['verdict']]}", "", f"{result['reason']}.", "", "| | |", "| --- | --- |"]
+    lines = [f"# {claim['id']}: {VERDICTS[result['verdict']]}", "", sentence(result["reason"]), "", "| | |", "| --- | --- |"]
     lines += [f"| {name} | {str(value).replace('|', chr(92) + '|')} |" for name, value in rows]
     edits = [("Edits to the paper's code", result["patches"])]
     if result.get("refused_edit"):
@@ -174,14 +177,26 @@ def write(case: Case, text: str) -> dict:
         return {"status": "rejected", "problems": [f"these numbers are not in the case record: {', '.join(unknown)}. Leave them out"]}
     full = f"{table}\n\n## In short\n\n{text.strip()}\n\n*Written by a local model. Everything above this section comes from the harness.*\n"
     (case.notes / "report.md").write_text(full, encoding="utf-8")
-    return {"status": "saved", "verdict": VERDICTS[result["verdict"]], "reason": result["reason"], "next": "done"}
+    return {"status": "saved"}
+
+
+def _without_claim(case: Case) -> str:
+    """The record of a case that never got a confirmed claim. No agent writes a report then, but the try still counts."""
+    result, claim = case.result(), case.claim()
+    tried = [f"Suggestion turned down: {e['command']}, {e['value']!r}, {e['label']!r}. {sentence(e['reason'][:300])}" for e in case.events()
+             if e["event"] in ("claim not usable", "claim doubted")]
+    rows = [f"Code: {claim['repo']}", f"Mode: {claim['mode']}"] + ([f"Asked for: {claim['wanted']}"] if claim.get("wanted") else [])
+    happened = [f"{line} ({times} times)" if (times := tried.count(line)) > 1 else line for line in dict.fromkeys(tried)] + steps(case)
+    return "\n".join([f"# {claim['id']}: {VERDICTS[result['verdict']]}", "", sentence(result["reason"]), "", *(f"- {row}" for row in rows)]
+                     + (["", "## Steps", "", *(f"{n}. {step}" for n, step in enumerate(happened, 1))] if happened else [])) + "\n"
 
 
 def publish(case: Case, samples: Path) -> Path:
     """Copy the record of a finished case. A second run gets a number and stands next to the first, so a bad one cannot be swapped."""
-    result, text = case.result(), case.notes / "report.md"
-    if result is None or not text.exists():
+    result, written = case.result(), case.notes / "report.md"
+    if result is None or (case.is_frozen() and not written.exists()):
         raise RuntimeError("only a case with a verdict and a report can be published")
+    text = written.read_text(encoding="utf-8") if written.exists() else _without_claim(case)
     base = f"{result['claim']['id']}-{result['claim']['mode']}"
     for target in (samples / (base if n == 1 else f"{base}-{n}") for n in itertools.count(1)):
         if not target.exists():
@@ -193,7 +208,7 @@ def publish(case: Case, samples: Path) -> Path:
         return {k: clean(v) for k, v in value.items() if k != "uuid"} if isinstance(value, dict) else value
 
     target.mkdir(parents=True)
-    (target / "report.md").write_text(text.read_text(encoding="utf-8"), encoding="utf-8")
+    (target / "report.md").write_text(text, encoding="utf-8")
     (target / "run.json").write_text(json.dumps({"case": case.folder.name, **clean(result)}, indent=2) + "\n", encoding="utf-8")
     (target / "attempts.jsonl").write_text("".join(json.dumps(clean(e)) + "\n" for e in case.events()), encoding="utf-8")
     return target

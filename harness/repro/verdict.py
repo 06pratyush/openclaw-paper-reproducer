@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 
 def read_metric(output: str, metric: dict) -> Decimal:
@@ -20,16 +20,29 @@ def read_metric(output: str, metric: dict) -> Decimal:
     if len(found) != 1:
         raise ValueError(f"the metric pattern matched {len(found)} times, expected exactly 1")
     try:
-        value = Decimal(found[0]) * Decimal(str(metric.get("scale", 1)))
-    except (InvalidOperation, TypeError) as err:
+        number, _, total = found[0].partition("/")  # 9835/10000 correct
+        value = (round(Decimal(number) / Decimal(total), 6) if total else Decimal(number)) * Decimal(str(metric.get("scale", 1)))
+    except (ArithmeticError, TypeError) as err:
         raise ValueError(f"not a number: {found[0]!r}") from err
     # The paper says 81.5%, and the code prints 0.815.
     return value * 100 if metric.get("percent") and abs(value) <= 1 else value
 
 
-def places(tolerance: str) -> int:
-    """Decimals to show, so that a gap near the tolerance can be seen."""
-    return max(2, 1 - Decimal(tolerance).normalize().as_tuple().exponent)
+def shown(number, claim: dict, more: int = 0) -> str:
+    """One decimal more than the tolerance has, and no zeros after those of the claimed number."""
+    text = f"{Decimal(str(number)):.{max(2, 1 - Decimal(claim['tolerance']).normalize().as_tuple().exponent) + more}f}"
+    least = max(1, -Decimal(claim["value"]).as_tuple().exponent)
+    while text.endswith("0") and len(text.partition(".")[2]) > least:
+        text = text[:-1]
+    return text
+
+
+def apart(gap, claim: dict) -> str:
+    gap, limit = Decimal(str(gap)), Decimal(claim["tolerance"])
+    # A gap just over the limit must not look as if it were on it, nor a small one as if there were none.
+    sizes = (shown(abs(gap), claim, more) for more in range(12))
+    size = next((text for text in sizes if Decimal(text) and (Decimal(text) <= limit) == (abs(gap) <= limit)), str(abs(gap)))
+    return f"{size} {'higher' if gap > 0 else 'lower'}" if gap else "the same"
 
 
 def judge(claim: dict, outputs: list[str]) -> dict:
@@ -47,6 +60,7 @@ def judge(claim: dict, outputs: list[str]) -> dict:
     mean = sum(values) / len(values)
     gap = mean - target
     verdict = "reproduced" if abs(gap) <= tolerance else "did_not_match"
-    show = places(claim["tolerance"])
-    return {"verdict": verdict, "reason": f"measured {mean:.{show}f}, claimed {target}, gap {gap:+.{show}f}, allowed {tolerance}",
+    # Not "gap 0.19, allowed 0.938": an agent made "an allowed gap of 0.19" out of that.
+    reason = f"measured {shown(mean, claim)}, claimed {target}. That is {apart(gap, claim)}, and up to {tolerance} higher or lower is allowed"
+    return {"verdict": verdict, "reason": reason,
             "measured": str(mean), "gap": str(gap), **result}

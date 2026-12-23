@@ -213,6 +213,13 @@ class Verdict(unittest.TestCase):
         self.assertEqual(verdict.judge(claim(), ["score 92.71\n"] * 2)["verdict"], "did_not_match")
         self.assertEqual(verdict.judge(claim(), ["score 95.00\n"] * 2)["verdict"], "did_not_match")  # better is still a miss
 
+    def test_the_gap_is_said_so_that_nobody_mixes_it_up_with_the_allowed_one(self):
+        for value, allowed, output, said in (("93.79", "0.938", "93.98", "measured 93.98, claimed 93.79. That is 0.19 higher, and up to 0.938 higher or lower is allowed"),
+                                             ("85.5", "0.86", "85.0", "measured 85.0, claimed 85.5. That is 0.5 lower, and up to 0.86 higher or lower is allowed"),
+                                             ("92.60", "0.1", "92.70001", "measured 92.70, claimed 92.60. That is 0.10001 higher"), ("7", "1", "7.0", "That is the same"),
+                                             ("81.5", "0.82", "81.50004", "measured 81.5, claimed 81.5. That is 0.00004 higher")):
+            self.assertIn(said, verdict.judge(claim(value=value, tolerance=allowed), [f"score {output}\n"] * 2)["reason"])
+
     def test_metric_must_appear_exactly_once(self):
         for text in ("nothing\n", "score 92.60\nscore 92.60\n"):
             self.assertEqual(verdict.judge(claim(), [text] * 2)["verdict"], "failed")
@@ -877,6 +884,13 @@ class Publish(Setup, unittest.TestCase):
         self.assertEqual((json.loads((target / "run.json").read_text())["case"], everything.count('"RTX"')), (case.folder.name, 2))
         with self.assertRaisesRegex(RuntimeError, "already published"):
             reports.publish(case, samples)
+        nothing = Case.draft({**{k: claim()[k] for k in ("id", "repo", "commit")}, "open": True, "wanted": "81.5 on Cora"}, "step", self.home)
+        for _ in range(2):
+            nothing.log("claim not usable", command="python a.py", value="12", label="acc:", reason="no such line")
+        nothing.close({"verdict": "not_attempted", "reason": "a person said no at: Is this right?"})
+        said = (reports.publish(nothing, samples) / "report.md").read_text()  # Without a confirmed claim nobody writes a report.
+        self.assertEqual(said, "# toy: Not attempted\n\nA person said no at: Is this right?\n\n- Code: https://github.com/a/b\n- Mode: step\n- Asked for: 81.5 on "
+                               "Cora\n\n## Steps\n\n1. Suggestion turned down: python a.py, '12', 'acc:'. No such line. (2 times)\n")
         again = self.open("auto")
         again.close({"verdict": "reproduced", "reason": "y"})
         reports.write(again, "It worked.")

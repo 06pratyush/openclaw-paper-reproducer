@@ -38,8 +38,9 @@ def _own_files(files: dict[str, Path], importer: str, level: int, module: str) -
 
 def scripts(repo: Path, command: str) -> list[Path]:
     """The repo's shell scripts that a command names."""
-    found = [repo / name for name in re.findall(r"[\w./-]+\.sh\b", command) if not name.startswith("/") and ".." not in name]
-    return [file for file in found if file.is_file()]
+    start = re.match(r"\s*cd\s+([\w./-]+)\s*(?:&&|;)", command)
+    names = [f"{start[1]}/{name}" if start else name for name in re.findall(r"[\w./-]+\.sh\b", command)]
+    return [repo / name for name in names if not name.startswith("/") and ".." not in name and (repo / name).is_file()]
 
 
 def _started(files: dict[str, Path], command: str) -> list[str]:

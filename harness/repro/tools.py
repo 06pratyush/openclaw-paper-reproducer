@@ -15,6 +15,7 @@ from pathlib import Path
 from . import claims, gpu, guard, imports, probe, profiles, report, runs, triage
 from .case import Case, edit_text
 from .ollama import Ollama
+from .verdict import shown
 
 DEMOS = Path(__file__).resolve().parents[2] / "demos"
 # What the lead does for each step, word for word. A small model follows this far better than a table in its prompt.
@@ -24,16 +25,16 @@ STEPS = {
     "confirm": "Call repro_confirm. It asks the user whether this is the right result to check.",
     "reader": _SPAWN.format("reader", "Work out the environment for this paper."),
     "fixer": _SPAWN.format("fixer", "The last attempt failed. Submit one fix."),
-    "report": _SPAWN.format("reporter", "Write the report."),
+    "report": "The check is over, but the user has to wait for the report. Do not write to them yet. " + _SPAWN.format("reporter", "Write the report."),
     "attempt": "Call repro_attempt.",
     "verify": "The code ran, but no result is confirmed yet, so do not tell the user one. Call repro_verify.",
-    "done": "Tell the user the verdict, its `meaning`, the `reason` and what `code` says, in a few plain sentences.",
+    "done": 'Reply to the user with exactly these words, and nothing else: "{}"',
 }
 # After a "no", OpenClaw tells the lead that this is final. It then wants to ask the user what to do, and the case stands still.
 TURNED_DOWN = "The user does not want that edit, so the fixer has to find another one. Do not ask the user about it. "
 WAIT = "A run of this case is still going on. Call repro_status. It answers when the run is over."
-LAST = ' Your last sentence is: "For another paper, type /new first."'
-SHOW_EDIT = ' Your last sentence is: "To see that edit and decide yourself, type /new, and then: Reproduce {} in step mode."'
+LAST = "For another paper, type /new first."
+SHOW_EDIT = "To see that edit and decide yourself, type /new, and then: Reproduce {} in step mode."
 # What the other three agents are told. An agent that is done must hear it, or it goes on looking for more to fix.
 WORK = {
     "scout": "Call repro_submit_claim with one result from these lists. Take its command from `commands`, its value and quote from "
@@ -99,9 +100,12 @@ def open_draft(source: str, mode: str, wanted: str) -> tuple[Case, list[str]]:
         repo = runs.checkout(case, Path(folder) / "repo")
         missed = []
         try:
-            if not known["title"] and (about := claims.paper_of(repo)):
-                text = about["text"]
-                case.set_draft({**case.claim(), "paper": about["paper"], "title": about["title"]})
+            if not known["title"]:
+                # Without any title, a model thought one up from the repo's name.
+                case.set_draft({**case.claim(), "title": claims.heading(repo)})
+                if about := claims.paper_of(repo):
+                    text = about["text"]
+                    case.set_draft({**case.claim(), "paper": about["paper"], "title": about["title"]})
         except ConnectionError as err:
             missed = [f"{err}, so only results in the repo's README can be checked. For the tables in the paper, try again in a few minutes"]
         if not any(repo.rglob("*.py")) and not any(repo.rglob("*.ipynb")):
@@ -114,8 +118,14 @@ def open_draft(source: str, mode: str, wanted: str) -> tuple[Case, list[str]]:
     return case, warnings
 
 
-def start(paper: str, mode: str, wanted: str = "") -> dict:
-    """`paper` is a name from demos/, or a link to any paper's code on GitHub or to the paper on arXiv."""
+def start(paper: str, mode: str, wanted: str = "", said: str = "") -> dict:
+    """`paper` is a name from demos/, or a link to any paper's code on GitHub or to the paper on arXiv.
+
+    `said` is what the user wrote since the last case, straight from OpenClaw. `mode` and `wanted` are what the lead made of it.
+    """
+    wanted = claims.own_words(said, wanted)
+    if len(named := set(re.findall(r"\b(step|auto)\b", said.lower()))) == 1:
+        mode = named.pop()  # How much the user wants to decide is not up to a model.
     known = {p.stem for p in DEMOS.glob("*.json")}
     demo = paper.strip().lower()
     link = None if demo in known else claims.link(paper) or paper.strip()
@@ -124,11 +134,11 @@ def start(paper: str, mode: str, wanted: str = "") -> dict:
     except RuntimeError:
         previous = None
     if previous and not previous.result():
-        claim, asked = previous.claim(), " ".join(wanted.split())
+        claim = previous.claim()
         if link:
             number = claims.ARXIV.search(paper)
             same = link == claim["repo"] or (number is not None and number[1] in claim["paper"])
-            same = same and asked in ("", previous.wanted())
+            same = same and wanted[:300] in ("", previous.wanted())
         else:
             same = claim["id"] == demo and not claim.get("open")
         if same and claim["mode"] == mode:
@@ -173,6 +183,16 @@ def _result(result: dict) -> dict:
     return {"verdict": result["verdict"], "meaning": report.MEANING[result["verdict"]], "reason": result["reason"], "code": changed}
 
 
+def _answer(case: Case) -> str:
+    """The last message, word for word. When a small model wrote it, it gave the claimed number as the measured one."""
+    claim, result = case.claim(), case.result()
+    said, title = _result(result), claim.get("title") or claim["id"]
+    tries = f"It took {result['attempts']} attempts. " if result["attempts"] > 1 else ""
+    last = SHOW_EDIT.format(claim["repo"] if claim.get("open") else claim["id"]) if result.get("refused_edit") else LAST
+    return (f"{report.VERDICTS[said['verdict']]}: {title}. {said['meaning']} {report.sentence(said['reason'])} {tries}{said['code']} "
+            f"The full report is in {case.notes / 'report.md'}. {last}").replace('"', "'")
+
+
 def _about(claim: dict) -> dict:
     # Without the title, a model made one up from the short name.
     title = claim.get("title") or claim["paper"]
@@ -200,8 +220,9 @@ def brief(wait: bool = False) -> dict:
     elif step == "done":
         found["result"] = _result(case.result())
         if case.is_frozen():
-            found["report"] = str(case.notes / "report.md")
-            found["do"] += SHOW_EDIT.format(claim["repo"] if claim.get("open") else claim["id"]) if case.result().get("refused_edit") else LAST
+            found["do"] = STEPS["done"].format(_answer(case))
+            # The plugin looks for these in what the lead then tells the user.
+            found["must_say"] = [report.VERDICTS[case.result()["verdict"]]] + ([shown(case.result()["measured"], claim)] if "measured" in case.result() else [])
         else:
             ask = ASK_USER.format(reason=case.result()["reason"], repo=claim["repo"], mode=claim["mode"])
             found["do"] = ask if case.result().get("ask") else "Tell the user the `reason`. Then stop."
@@ -214,17 +235,20 @@ def _imports(case: Case) -> list[str]:
 
 
 def _choices(case: Case) -> dict:
-    """What the scout picks from. A small model picks well from a list, and gets lost in a repo."""
+    """What the scout picks from. A small model picks well from a list, and gets lost in a repo. What the user named comes alone."""
+    wanted, text = case.wanted(), case.paper_text()
     with tempfile.TemporaryDirectory() as folder:
         repo = runs.checkout(case, Path(folder) / "repo")
-        found = {"commands": claims.commands(repo), "results": claims.results(repo)}
-        run = "\n".join(line.split("   (")[0] for line in found["commands"])
-        found |= {"labels": claims.labels(repo, run), "prints": claims.prints(repo, run)[:12]}
-    if len(found["results"]) < 3 and (text := case.paper_text()):
-        found["results"] += claims.paper_results(text)
-    if wanted := case.claim().get("wanted"):
-        found = {"wanted": f"The user said: {wanted}", **found}
-    return {**found, "then": SUBMIT}
+        asked = claims.asked_command(repo, wanted)
+        found = {"commands": [f"{asked}   (from the user's message)"] if asked else claims.commands(repo),
+                 "results": claims.asked_results(repo, text, wanted)}
+        if not found["results"]:
+            found["results"] = claims.results(repo)
+            if sum(not line.startswith("Section ") for line in found["results"]) < 4:
+                found["results"] += claims.paper_results(text, case.claim()["id"])
+        run = [line.split("   (")[0] for line in found["commands"]]
+        found |= {"labels": claims.labels_by_script(repo, run), "prints": claims.prints(repo, "\n".join(run))[:12]}
+    return {**({"wanted": f"The user said: {wanted}"} if wanted else {}), **found, "then": SUBMIT}
 
 
 def _reminder(case: Case) -> dict:
@@ -327,7 +351,13 @@ def search(text: str) -> dict:
 
 def submit_claim(command: str = "", value: str = "", quote: str = "", label: str = "", not_found: str = "") -> dict:
     case = Case.current()
-    if not_found and not (command and value):
+    if not_found and not re.search(r"\d", value):
+        # Asked once more, because a small model gives up early.
+        if _next(case) == "scout" and case.first_time("nothing found", [case.folder.name]) and (listed := _choices(case))["results"]:
+            asked = f"The user asked for this: {case.wanted()}. " if case.wanted() else ""
+            line = next(line for line in listed["results"] if not line.startswith("Section "))
+            return {"status": "rejected", "problems": [f"{asked}There are results to check, such as {line}"], "commands": listed["commands"][:8],
+                    "do": "Submit one of them with the command that prints it. Only if none of the commands can print one of them, send `not_found` again."}
         return _done(runs.no_claim(case, not_found))
     return _done(runs.propose_claim(case, command, value, quote, label, unknown_needs(gpu.pick(gpu.detect()), probe.ram_mb())))
 
@@ -359,11 +389,16 @@ def attempt() -> dict:
 
 
 def verify() -> dict:
-    return {"verdict": runs.verify(Case.current())["verdict"], **brief()}
+    runs.verify(Case.current())
+    # The verdict itself comes with the report. Told now, the lead passed it on at once, with a number that it made up.
+    return {"status": "checked", **brief()}
 
 
 def submit_report(text: str) -> dict:
-    return _done(report.write(Case.current(), text))
+    case = Case.current()
+    done = report.write(case, text)
+    # The lead hears this reply first, so it should have the right words in it.
+    return done if done["status"] == "rejected" else {**done, "do": f'Your part is done. Do not call another tool. Reply with exactly these words: "{_answer(case)}"'}
 
 
 def ended(agent: str, outcome: str = "ok") -> dict:

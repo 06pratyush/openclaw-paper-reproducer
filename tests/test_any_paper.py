@@ -3,6 +3,7 @@
 import subprocess
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -90,6 +91,67 @@ class Lists(unittest.TestCase):
         self.assertEqual([line.split("   (")[0] for line in claims.commands(self.repo)], ["python train.py"])
         (self.repo / "README.md").write_text("Run `python train --epochs 5`\n")  # A common slip.
         self.assertIn("python train.py --epochs 5   (README.md line 1)", claims.commands(self.repo))
+        (self.repo / "README.md").write_text("# Toy Networks\n")
+        (self.repo / "train.py").write_text("for epoch in range(3):\n    pass\nprint('Test accuracy:', 0.8)\n")  # No main() at all.
+        self.assertEqual(len(claims.commands(self.repo)), 1)
+
+    def test_a_script_with_several_experiments_is_listed_line_by_line(self):
+        (self.repo / "README.md").write_text("```\nsh all.sh\nsh one.sh\n```\n")
+        (self.repo / "all.sh").write_text("#!/bin/sh\n# python train.py --dataset old\npython train.py --dataset cora \\\n  --epochs 5 > cora.log &\n"
+                                          "python -u train.py --dataset pubmed | tee x.log\npython train.py --seed $1\n")
+        (self.repo / "one.sh").write_text("python train.py --dataset cora\n")
+        self.assertEqual(claims.commands(self.repo), ["python train.py --dataset cora --epochs 5   (all.sh line 3)",
+                                                      "python -u train.py --dataset pubmed   (all.sh line 5)", "sh one.sh   (README.md line 3)"])
+        (self.repo / "sub").mkdir()
+        (self.repo / "sub" / "all.sh").write_text("python a.py\npython b.py > b.log\n")
+        (self.repo / "README.md").write_text("`cd sub && sh all.sh`\n\n`cd ../sub && sh all.sh`\n")
+        self.assertEqual([line.split("   (")[0] for line in claims.commands(self.repo)][:3],
+                         ["cd sub && python a.py", "cd sub && python b.py", "cd ../sub && sh all.sh"])  # Nothing outside the repo is opened.
+
+    def test_other_files_that_print_a_result_come_after_those_of_the_readme(self):
+        (self.repo / "tests").mkdir()
+        for name in ("tests/check.py", "music.py"):
+            (self.repo / name).write_text("import argparse\nparser = argparse.ArgumentParser()\nprint('test loss: %.2f' % 3.1)\n")
+        (self.repo / "helper.py").write_text("def f():\n    print('accuracy', 1)\n")
+        self.assertEqual([line.split("   (")[0] for line in claims.commands(self.repo)], [COMMAND, "python music.py"])
+        (self.repo / "README.md").write_text("`python pretrain.py`\n")
+        self.assertIn("python train.py", [line.split("   (")[0] for line in claims.commands(self.repo)])  # Only a part of that name.
+        self.assertEqual([line.split("   (")[0] for line in claims.labels_by_script(self.repo, [COMMAND, "python music.py"])],
+                         ["Test set results: ... accuracy=", "test_roc:", "val_acc:", "test loss:"])  # A loss counts where there is nothing better.
+
+    def test_a_sentence_is_no_result_only_because_it_has_a_number(self):
+        (self.repo / "README.md").write_text("People guess it accurately, with 4.6 sentences.\nSee [the paper](https://arxiv.org/pdf/1606.06031) for the "
+                                             "test.\nIt reaches 81.5% test accuracy.\n")
+        self.assertEqual(claims.results(self.repo), ["README.md line 3: It reaches 81.5% test accuracy."])
+
+    def test_a_table_with_the_method_as_a_column_is_shown_whole(self):
+        rows = [f"Task {n} (loss) | {n}.25 | {n}.75 |" for n in range(1, 6)]
+        table = "\n".join(["Table 1: Results of all tasks.", "Task | LSTM | TOY |", *rows, "text", "Table 2: Parameter settings.", "Task | LR |", "Task 1 | 0.25 |"])
+        self.assertEqual([line.split(": ", 1)[1] for line in claims.paper_results(table, "toy")[1:]], ["Task | LSTM | TOY |", *rows])
+        self.assertEqual([line.split(": ", 1)[1] for line in claims.paper_results(table)[1:]], ["Task | LSTM | TOY |", *rows[-3:]])
+        self.assertEqual(claims.paper_results("5.1 Synopsis of Results"), [])
+
+    def test_the_users_own_words_count_and_not_the_leads_copy(self):
+        said = "Check 81.5 on Cora in https://github.com/a/toy.\nThe command is: python train.py --dataset cora --epochs 5, please"
+        wanted = claims.own_words(said, "python train.py")
+        self.assertEqual(wanted, "Check 81.5 on Cora in it The command is: python train.py --dataset cora --epochs 5, please")
+        self.assertEqual((claims.asked_command(self.repo, wanted), claims.asked_numbers(self.repo, wanted)), (COMMAND, ["81.5"]))
+        self.assertEqual(claims.asked_results(self.repo, "Table 1: x\nModel | Cora\nToy | 81.5\n", wanted),
+                         ["README.md line 14: | Model | Cora | Pubmed |", "README.md line 16: | Toy   | **81.5** | 79.0 |", "PAPER.txt line 2: Model | Cora",
+                          "PAPER.txt line 3: Toy | 81.5"])
+        self.assertEqual(claims.own_words("Reproduce arXiv:1803.01271 in auto mode", ""), "")
+        self.assertEqual(claims.own_words("the big one, please", "the big  model"), "the big model")
+        for words, command in (("run cd sub && python a.py in step mode", "cd sub && python a.py"), ("python gone.py", ""), ("no command", "")):
+            (self.repo / "sub").mkdir(exist_ok=True)
+            (self.repo / "sub" / "a.py").write_text("print('acc', 1)\n")
+            self.assertEqual(claims.asked_command(self.repo, words), command)
+        self.assertEqual(claims.asked_numbers(self.repo, "64 layers, 85.5% on Cora"), ["85.5"])
+
+    def test_the_readmes_first_heading_can_stand_in_for_a_title(self):
+        for text, title in (("[![x](y)](z)\n# *Toy* [Nets](http://x)\n", "Toy Nets"), ("Toy Nets\n====\ntext\n", "Toy Nets"),
+                            ("<h1 align='center'>\n Toy <b>Nets</b></h1>\n", "Toy Nets"), ("no heading\n", "")):
+            (self.repo / "README.md").write_text(text)
+            self.assertEqual(claims.heading(self.repo), title)
 
     def test_the_title_tells_the_papers_own_link_from_the_others(self):
         with mock.patch.object(claims, "paper", about):
@@ -107,6 +169,16 @@ class Lists(unittest.TestCase):
         for output in ("accuracy= 0.8150", "Test set results: loss= 0.5"):
             with self.assertRaises(ValueError):
                 verdict.read_metric(output, claim["metric"])
+
+    def test_a_number_is_read_however_python_prints_it(self):
+        metric = {"label": "Test accuracy:", "pattern": claims.pattern(["Test accuracy:"]), "pick": "last", "percent": True}
+        for printed, value in (("0.815", 81.5), ("tensor(0.8150, device='cuda:0')", 81.5), ("tensor([0.8150], device='cuda:0')", 81.5),
+                               ("tensor([[0.8150]])", 81.5), ("np.float64(0.815)", 81.5), ("[array([0.815], dtype=float32)]", 81.5), ("81.50%", 81.5),
+                               ("8150/10000 (82%)", 81.5), ("0.815/0.790", 81.5), ("81.5 (81.2)", 81.5), ("2/3", 2), ("10000/10000", 100)):
+            self.assertEqual(verdict.read_metric(f"Epoch 3\nTest accuracy: {printed}\n", metric), Decimal(str(value)), printed)
+        for printed in ("tensor([], device='cuda:0')", "device='cuda:0'", "none 0.815", "resnet50"):
+            with self.assertRaisesRegex(ValueError, "no number after"):
+                verdict.read_metric(f"Test accuracy: {printed}\n", metric)
 
     def test_the_authors_own_spread_sets_the_allowed_gap(self):
         for line, value, gap in (("Toy | 81.5 \u00b1 0.7% |", "81.5", "1.4"), ("Toy | 81.5% +- 0.7 |", "81.5", "1.4"), ("Toy | $81.5 \\pm 0.7$ |", "81.5", "1.4"),
@@ -303,11 +375,42 @@ class Paper(ToolSetup, unittest.TestCase):
         runs.propose_environment(case, SPEC)
         runs.attempt(case, self.docker())
         self.assertEqual(runs.verify(case, self.docker())["verdict"], "reproduced")
+        waiting = tools.call("brief", {})
+        self.assertIn("Do not write to them yet", waiting["do"])
+        self.assertNotIn("reproduced", str(waiting).lower())
         self.assertEqual(tools.call("submit_report", {"text": "It gave 82.4."})["status"], "rejected")
-        self.assertEqual(tools.call("submit_report", {"text": "It gave 81.9 instead of 81.50."})["status"], "saved")
+        saved = tools.call("submit_report", {"text": "It gave 81.9 instead of 81.50."})
+        self.assertEqual(saved["status"], "saved")
         report = (case.notes / "report.md").read_text(encoding="utf-8")
-        for line in ("an agent, then confirmed by a person", "column 'Cora'", "81.900, gap +0.400", "Claim found: 81.5"):
+        for line in ("an agent, then confirmed by a person", "column 'Cora'", "81.9, 0.4 higher than claimed", "Claim found: 81.5"):
             self.assertIn(line, report)
+        done = tools.call("brief", {})
+        words = ("Reproduced: Toy Networks. The paper's result was confirmed: its code gives the claimed number, within the allowed gap. Measured 81.9, claimed 81.5. "
+                 "That is 0.4 higher, and up to 0.82 higher or lower is allowed. The paper's code was not changed. The full report is in "
+                 f"{case.notes / 'report.md'}. For another paper, type /new first.")
+        self.assertEqual((done["do"], done["must_say"]), (f'Reply to the user with exactly these words, and nothing else: "{words}"', ["Reproduced", "81.9"]))
+        self.assertIn(words, saved["do"])  # The lead hears the reporter's reply first.
+        self.assertTrue(all(part in words for part in done["must_say"]))
+
+    def test_the_mode_is_the_users_word_and_not_the_leads(self):
+        for said, passed, mode in (("Reproduce it in step mode", "auto", "step"), ("in AUTO mode please", "step", "auto"),
+                                   ("Reproduce it", "step", "step"), ("not auto, use step", "step", "step")):
+            self.start(mode=passed, said=said)
+            self.assertEqual(Case.current().claim()["mode"], mode, said)
+
+    def test_the_scout_gets_the_number_that_the_lead_left_out(self):
+        said = "Check 81.5 on Cora. The command is: python train.py --dataset cora --epochs 5"
+        first = self.start(wanted="python train.py", said=said)
+        seen = tools.call("status", {})
+        self.assertEqual((seen["wanted"], len(seen["commands"])), (f"The user said: {said}", 1))
+        self.assertIn("from the user's message", seen["commands"][0])
+        self.assertTrue(all("81.5" in line or "Model" in line for line in seen["results"]), seen["results"])
+        self.assertEqual(self.start(wanted="python train.py", said=said)["case"], first["case"])  # Asked twice.
+        self.assertEqual(Case.current().claim()["mode"], "auto")
+        got = self.submit(value="not found", not_found="there is no number")
+        self.assertIn(f"The user asked for this: {said}. There are results to check, such as README.md line 14", got["problems"][0])
+        self.assertIn("The user asked for 81.5", self.submit(value="none")["problems"][0])
+        self.assertEqual(self.submit()["status"], "accepted")
 
     def test_after_a_refused_edit_the_user_hears_about_step_mode(self):
         case = self.frozen()
@@ -372,7 +475,8 @@ class Paper(ToolSetup, unittest.TestCase):
             got = self.submit(value="12.3")
         self.assertEqual(got["status"], "stopped")
         self.start()
-        self.assertEqual(self.submit(command="", value="", not_found="only plots")["status"], "stopped")
+        self.assertEqual(self.submit(command="", value="", not_found="only plots")["status"], "rejected")  # A small model gives up early.
+        self.assertEqual(self.submit(value="not found", not_found="only plots")["status"], "stopped")
         self.assertIn("only plots", Case.current().result()["reason"])
 
     def test_agents_that_submit_nothing_end_the_case(self):

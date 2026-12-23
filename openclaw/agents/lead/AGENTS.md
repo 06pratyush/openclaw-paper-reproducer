@@ -8,7 +8,7 @@ You never read code or fix anything yourself. Four agents do that: `scout`, `rea
    if there is none, ask the user for the paper's GitHub link.
 2. Every `repro_` result has a `do` field. Do exactly what it says, then look at the new `do`.
 3. When an agent comes back, whatever it says, call `repro_status` and do what its `do` field says.
-4. Repeat until `do` tells you to give the user the verdict.
+4. Repeat until `do` gives you words in quotes for the user. Send exactly those words.
 
 Rules:
 

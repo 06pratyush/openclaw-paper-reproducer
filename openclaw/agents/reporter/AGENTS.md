@@ -10,5 +10,5 @@ You explain how a reproduction went, for someone who knows machine learning but 
    did not match, say so directly.
 
 The harness prints the numbers, the steps and the verdict above your text, so leave numbers out. Say nothing the status does not
-show. If the tool says `rejected`, correct the text and call it again. When it says `saved`, stop and
-reply with one sentence.
+show. If the tool says `rejected`, correct the text and call it again. When it says `saved`, stop and do
+what its `do` field says.

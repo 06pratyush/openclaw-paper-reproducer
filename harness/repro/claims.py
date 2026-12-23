@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import html
 import http.client
+import itertools
 import json
 import os
 import posixpath
@@ -33,7 +34,7 @@ HOLE = re.compile(r"\{[^{}]*\}|%[-\d.]*[a-zA-Z]")  # Where a text gets a value f
 PAPER = "PAPER.txt"  # The paper's own text, which agents can read like a file of the repo.
 RUN_SECONDS = 1800  # Most that one run of an unknown paper may take.
 MAX_COMMAND, MAX_LABEL = 270, 50
-SCORE = r"acc|f1|auc|roc|\bap\b|precision|recall|prec@|top-?[15]\b|error|bleu|rouge|\bmap\b|miou|dice|wer\b"
+SCORE = r"acc(?!ord|ount|ess|ept|eler|umul|omp|omm|urate|us)|f1|auc|roc|\bap\b|precision|recall|prec@|top-?[15]\b|error|bleu|rouge|\bmap\b|miou|dice|wer\b"
 RESULT = re.compile(SCORE + r"|test|loss|score|result|rmse|\bmae\b|\bmse\b|perplexity|ppl|psnr|ssim|reward|metric", re.I)
 NUMBER = r"(?<![\w.,-])-?\d+(?:\.\d+)?(?![\w]|\.\d|,\d)"
 RUNS = re.compile(r"(?:^|[\s`$>;&(])((?:[A-Z][A-Z0-9_]*=\S+\s+)*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:python[\d.]*|bash|sh)\s+[^`]*)")
@@ -212,39 +213,108 @@ def readmes(repo: Path) -> list[Path]:
     return sorted(files, key=lambda p: (len(p.relative_to(repo).parts), not p.name.lower().startswith("readme"), p.as_posix()))[:8]
 
 
-def _lines(repo: Path) -> list[tuple[str, int, str, str]]:
-    """File, line number, heading and text. A command that goes on with a backslash becomes one line."""
-    found = []
-    for file in readmes(repo):
-        heading, open_line = "", None
-        for number, line in enumerate(_read(file).splitlines(), 1):
-            if open_line:
-                found[-1] = (*found[-1][:3], found[-1][3] + " " + line.strip().removesuffix("\\").strip())
-            else:
-                if title := re.match(r"#+\s+(.*)", line):
-                    heading = title[1].strip()[:60]
-                found.append((file.relative_to(repo).as_posix(), number, heading, line.rstrip().removesuffix("\\").strip()))
-            open_line = line.rstrip().endswith("\\")
+def _whole_lines(text: str) -> list[tuple[int, str]]:
+    """Numbered lines. A command that goes on with a backslash becomes one line."""
+    found, goes_on = [], False
+    for number, line in enumerate(text.splitlines(), 1):
+        part = line.rstrip().removesuffix("\\").strip()
+        if goes_on:
+            found[-1] = (found[-1][0], f"{found[-1][1]} {part}")
+        else:
+            found.append((number, part))
+        goes_on = line.rstrip().endswith("\\")
     return found
 
 
+def _lines(repo: Path) -> list[tuple[str, int, str, str]]:
+    """File, line number, heading and text."""
+    found = []
+    for file in readmes(repo):
+        heading = ""
+        for number, line in _whole_lines(_read(file)):
+            if title := re.match(r"#+\s+(.*)", line):
+                heading = title[1].strip()[:60]
+            found.append((file.relative_to(repo).as_posix(), number, heading, line))
+    return found
+
+
+def heading(repo: Path) -> str:
+    """The first heading of the README, for a repo that does not say which paper it belongs to."""
+    text = "".join(_read(file) for file in readmes(repo)[:1])
+    found = re.search(r"^#[ \t]+(\S.*)$|^(\S.*)\r?\n=+[ \t]*$|<h1[^>]*>([\s\S]*?)</h1>", text, re.M)
+    said = next(filter(None, found.groups())) if found else ""
+    return " ".join(re.sub(r"!?\[([^\]]*)\]\([^)]*\)|<[^>]+>|[*`#]", r"\1", said).split())[:120]
+
+
+def _experiments(repo: Path, command: str) -> list[tuple[str, str]]:
+    """The commands in a shell script that has several. Run as a whole, it would print several results."""
+    found, folder = {}, re.match(r"cd\s+\S+\s*(?:&&|;)\s*", command)
+    for script in imports.scripts(repo, command):
+        for number, line in _whole_lines(_read(script)):
+            if not line.startswith("#") and (got := RUNS.search(line)) and "$" not in got[1]:
+                run = re.sub(r"\s*(?:\d?>|\|\s*tee\b|&\s*$|\s#).*", "", " ".join(got[1].split()))  # Not into a log file.
+                run = run if run.startswith("cd ") or not folder else folder[0] + run
+                found.setdefault(run, f"{script.relative_to(repo).as_posix()} line {number}")
+    return list(found.items())[:12] if len(found) > 1 else []
+
+
 def commands(repo: Path) -> list[str]:
-    """What the README says to run. If it says nothing, the files that can be started and print a result."""
+    """What the README says to run, and then other files that can be started and print a result."""
     found = {}
     for file, number, heading, line in _lines(repo):
         if got := RUNS.search(line):
             # "python main --lr 0.1" is a common slip for main.py.
             command = re.sub(r"(python[\d.]*\s+)([\w/]+)(?=\s|$)", lambda m: m[0] + ".py" * (repo / f"{m[2]}.py").is_file(), " ".join(got[1].split()))
             if re.search(r"\.(py|sh|ipynb)\b|\s-m\s", command) and "setup.py" not in command:
-                found.setdefault(command, f"{file} line {number}" + (f", under {heading!r}" if heading else ""))
-    if not found:
-        for file in sorted(repo.rglob("*.py"), key=lambda p: (len(p.relative_to(repo).parts), p.name)):
-            text, name = _read(file), file.relative_to(repo).as_posix()
-            if re.search(r"__name__\s*==|ArgumentParser\(", text) and "setup.py" not in name and prints(repo, f"python {name}"):
-                found[f"python {name}"] = "not in the README; runs with the default settings of the code"
+                for run, place in _experiments(repo, command) or [(command, f"{file} line {number}" + (f", under {heading!r}" if heading else ""))]:
+                    found.setdefault(run, place)
+    named, room = set(re.findall(r"[\w-]+\.\w+\b", " ".join(found))), 30 if not found else 6 if len(found) < 8 else 0
+    files = [p for p in repo.rglob("*.py") if p.name not in named and p.name != "setup.py" and not {"test", "tests"} & set(p.relative_to(repo).parts[:-1])]
+    for file in sorted(files, key=lambda p: (len(p.relative_to(repo).parts), p.name))[:200 if room else 0]:
+        run = f"python {file.relative_to(repo).as_posix()}"
+        if room and re.search(r"__name__\s*==|ArgumentParser\(|^(?:for|while|with|print)\b", _read(file), re.M) and prints(repo, run):
+            found[run] = "not in the README; runs with the default settings of the code"
+            room -= 1
+    if not named:
         for file in sorted(repo.rglob("*.ipynb")):
             found[f"jupyter execute {file.relative_to(repo).as_posix()}"] = "a notebook of the repo"
     return [f"{command}   ({place})" for command, place in found.items()][:30]
+
+
+# What the user asked for ---------------------------------------------------------------------------
+
+def own_words(said: str, wanted: str) -> str:
+    """What the user wants checked, as they wrote it. An agent that passes it on can leave out half, such as the number."""
+    rest = " ".join(re.sub(r"\S*(?:github\.com|arxiv\.org)/\S*|arxiv:\s*\S+", " it ", said, flags=re.I).split())
+    return rest if re.search(r"\d|\.(?:py|sh|ipynb)\b", rest) else " ".join(wanted.split())
+
+
+def asked_command(repo: Path, wanted: str) -> str:
+    """The command in the user's message, if it runs a file of the repo. The sentence can go on after it."""
+    if not (got := RUNS.search(wanted)):
+        return ""
+    command = clean_command(re.split(r"[,.!?](?:\s|$)|\s(?:in (?:auto|step) mode|and|which|that|it|should|please|gives?|prints?)\b(?!=)", got[1])[0])
+    return "" if _check_command(repo, command) else command
+
+
+def asked_numbers(repo: Path, wanted: str) -> list[str]:
+    """The numbers in the user's message that can be results. The settings in a command are none."""
+    rest = " ".join(wanted.split()).replace(asked_command(repo, wanted) or "\0", " ")
+    numbers = list(dict.fromkeys(re.findall(NUMBER, rest)))
+    return ([n for n in numbers if "." in n or re.search(rf"{re.escape(n)}\s*%", rest)] or numbers)[:3]
+
+
+def asked_results(repo: Path, paper_text: str, wanted: str) -> list[str]:
+    """Where the numbers of the user's message stand, with the heading of each table."""
+    places, found = _lines(repo) + _paper_lines(paper_text), {}
+    for value in asked_numbers(repo, wanted):
+        for n, (file, number, _, line) in enumerate(places):
+            if _states(line, value) and len(found) < 20:
+                for at in [*(_table_heads(places, n) if "|" in line else []), n]:
+                    where, text = places[at], places[at][3]
+                    start = max(0, text.find(value) - 120) if len(text) > 220 else 0
+                    found.setdefault((where[0], where[1]), f"{where[0]} line {where[1]}: {text[start:start + 220]}")
+    return list(found.values())
 
 
 def results(repo: Path) -> list[str]:
@@ -252,8 +322,9 @@ def results(repo: Path) -> list[str]:
     lines, found, section = _lines(repo), [], ""
     for n, (file, number, heading, line) in enumerate(lines):
         ruled = n + 1 < len(lines) and re.fullmatch(r"[|\s:+=-]*-{2,}[|\s:+=-]*", lines[n + 1][3]) is not None
-        table = "|" in line and re.search(NUMBER, line.replace("*", ""))
-        spoken = re.search(r"\d\.\d|\d\s*\\?%", line) and RESULT.search(line)
+        bare = re.sub(r"https?://[^\s)]+", " ", line).replace("*", "")
+        table = "|" in line and re.search(NUMBER, bare)
+        spoken = any(RESULT.search(bare[max(0, m.start() - 90):m.end() + 60]) for m in re.finditer(r"\d\.\d|\d\s*\\?%", bare))
         if ("|" in line and ruled) or ((table or spoken) and not RUNS.search(line)):
             if heading != section:
                 found.append(f"Section {heading!r}:")
@@ -280,18 +351,21 @@ def _paper_lines(text: str) -> list[tuple[str, int, str, str]]:
     return found
 
 
-def paper_results(text: str) -> list[str]:
+def paper_results(text: str, method: str = "") -> list[str]:
     """The rows that a paper gives for its own method, table by table, and sentences with a result."""
     lines, found, spoken = _paper_lines(text), [], []
-    for caption in dict.fromkeys(heading for *_, heading, line in lines if heading and "|" in line):
+    mine = r"\bours?\b|\bthis (work|paper)\b|\bproposed\b" + (rf"|\b{re.escape(method)}\b" if len(method) > 2 else "")
+    for caption in dict.fromkeys(heading for *_, heading, line in lines if heading and "|" in line and not re.search(r"parameters?\b|settings|statistics", heading, re.I)):
         rows = [(number, line) for _, number, heading, line in lines if heading == caption and "|" in line]
         scored = [row for row in rows if re.search(r"\d\.\d|\d\s*%", row[1])]
-        own = [row for row in scored if re.search(r"\bours?\b|\bthis (work|paper)\b|\bproposed\b", row[1], re.I)] or scored[-3:]
-        if own:
+        if scored:
             heads = [row for row in rows if row[0] < scored[0][0]][-2:]
-            found += [f"Section {caption!r}:"] + [f"{PAPER} line {number}: {line[:200]}" for number, line in heads + own[:5]]
+            in_column = any(re.search(mine, line, re.I) for _, line in heads)  # Then each row is an experiment, and not a method.
+            own = scored[:12] if in_column else [row for row in scored if re.search(mine, row[1], re.I)][:5] or scored[-3:]
+            found += [f"Section {caption!r}:"] + [f"{PAPER} line {number}: {line[:200]}" for number, line in heads + own]
     for _, number, _, line in lines:
-        if "|" not in line and (at := re.search(r"\d+\.\d+\s*%|\d\.\d", line)) and RESULT.search(line[max(0, at.start() - 90):at.end() + 60]):
+        line = re.sub(r"arXiv:\s*[\d.]+", "", line)
+        if "|" not in line and not re.match(r"\d+(\.\d+)+\s.{0,70}$", line) and (at := re.search(r"\d+\.\d+\s*%|\d\.\d", line)) and RESULT.search(line[max(0, at.start() - 90):at.end() + 60]):
             spoken.append(f"{PAPER} line {number}: {line[max(0, at.start() - 120):at.end() + 60]}")
     return found[:32] + spoken[:max(4, 12 - len(found))]
 
@@ -340,6 +414,14 @@ def _states(text: str, value: str) -> bool:
 
 def _cells(line: str) -> list[str]:
     return [cell.strip(" *`") for cell in line.strip().strip("|").split("|")]
+
+
+def _table_heads(places: list[tuple], n: int) -> list[int]:
+    """The lines above a table row, back to the start of its table, that name the columns."""
+    first = n
+    while first and places[first - 1][0] == places[n][0] and "|" in places[first - 1][3]:
+        first -= 1
+    return list(itertools.takewhile(lambda at: not re.search(r"\d\.\d|\d\s*%|-{3}", places[at][3]), range(first, n)))[:2]
 
 
 def _table(places: list[tuple], n: int) -> tuple[list[list[str]], list[str]]:
@@ -478,8 +560,16 @@ def labels(repo: Path, command: str) -> list[str]:
             if re.search(r"\bprint\b|\blog(ger|ging)?\.", before) and not (passed_on and passed_on[1] not in ("print", "info", "debug", "warning", "log")):
                 found.setdefault(tidy_label(m[1]), place)
     good = [(not re.search("test", name, re.I), VALIDATION.search(name) is not None, not re.search(SCORE, name, re.I), name, place) for name, place in found.items()
-            if len(name) <= MAX_LABEL and RESULT.search(name) and not re.search(r"\bloss|loss\b|\btime\b|train", name, re.I)]
+            if len(name) <= MAX_LABEL and RESULT.search(name) and not re.search(r"\btime\b|train", name, re.I)]
+    good = [item for item in good if not re.search(r"\bloss|loss\b", item[3], re.I)] or good  # A loss only counts if there is nothing better.
     return [f"{name}   ({place})" for *_, name, place in sorted(good, key=lambda item: item[:3])][:15]
+
+
+def labels_by_script(repo: Path, runs: list[str]) -> list[str]:
+    """The labels of several commands, with some from each script. Otherwise the first scripts would fill the list."""
+    scripts = {(re.search(r"[\w./-]+\.(?:py|sh|ipynb)\b", run) or [run])[0]: run for run in reversed(runs)}
+    each = max(3, 15 // max(1, len(scripts)))
+    return list(dict.fromkeys(label for run in reversed(scripts.values()) for label in labels(repo, run)[:each]))[:20]
 
 
 def _title(source: str, text: str) -> str:
@@ -533,9 +623,13 @@ def _split(label: str, code: str) -> list[str]:
 
 
 def pattern(parts: list[str]) -> str:
-    """The number right after the label. If another word comes first, as in "Test results: loss 0.5 acc 0.9", it is a different number."""
+    """The number right after the label. If another word comes first, as in "Test results: loss 0.5 acc 0.9", it is a different number.
+
+    PyTorch and NumPy print a number as tensor([0.81], device='cuda:0') or np.float64(0.81). Some code prints 9835/10000 correct.
+    """
     words = r"[^\n]*?".join(r"\s+".join(re.escape(word) for word in part.split()) for part in parts)
-    return words + r"[ \t:=|>~*'\"(\[]*(?:tensor\()?(?<![\w@.])(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?!\w)"
+    wrapped = r"(?:(?:\w+\.)?(?:tensor|[aA]rray|float\d*|int\d*)\([(\[ ]*)?"
+    return words + r"[ \t:=|>~*'\"(\[]*" + wrapped + r"(?<![\w@.])(\d+/\d{3,}(?![\d.])|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?!\w)"
 
 
 def tolerance(value: str) -> str:
@@ -620,7 +714,8 @@ def build(known: dict, repo: Path, paper_text: str, needs: dict, command: str, v
             raise InvalidOperation
     except InvalidOperation:
         ends = re.findall(NUMBER, re.sub(r"(?<=\d)\s*[-\u2013]\s*(?=\d)", " to ", given))
-        choose = f"Choose one of these: {' or '.join(ends[:4])}" if len(ends) > 1 else "For example: 81.5"
+        asked = asked_numbers(repo, known.get("wanted", ""))
+        choose = (f"Choose one of these: {' or '.join(ends[:4])}" if len(ends) > 1 else f"The user asked for {asked[0]}" if asked else "For example: 81.5")
         return None, [f"value must be one number, not {given[:40]!r}. {choose}"]
     problems = _check_command(repo, command)
     wanted, found = known.get("wanted", ""), _find(repo, paper_text, value, quote)

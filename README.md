@@ -131,23 +131,11 @@ Better than the paper is still a miss, because then the paper's number is not th
 
 ## How it works
 
-```mermaid
-flowchart TD
-    link(["You send a link"]):::you --> scout["Scout finds a result to check"]:::agent
-    scout --> confirm(["You confirm it, or say what to check"]):::you
-    confirm --> reader["Reader works out the packages"]:::agent
-    reader --> run["Harness runs the code in a container"]:::script
-    run -- "it crashes" --> fixer["Fixer suggests one repair"]:::agent
-    fixer --> allow(["You decide, if it edits the code"]):::you
-    allow --> run
-    run -- "it works" --> check["Harness runs it again, offline, and compares"]:::script
-    check --> verdict["Verdict and report"]:::script
-    classDef you fill:#0969da,stroke:#0969da,color:#ffffff
-    classDef agent fill:#6e56cf,stroke:#6e56cf,color:#ffffff
-    classDef script fill:#1a7f37,stroke:#1a7f37,color:#ffffff
-```
+<p align="center">
+  <img src="assets/how-it-works.svg" width="680" alt="A flow diagram. You send a message, the Scout finds a result to check, you confirm it, and the Reader lists the packages. Then a script runs the code. If it crashes, the Fixer suggests a repair, you say yes or no if it changes the code, and it runs again. If it works, the script checks the number without internet, and you get the result and a report.">
+</p>
 
-**Blue is you. Purple is an agent,** which can only suggest things. A fourth one, the lead, talks to you and sends the others out, and a fifth explains the result. **Green is the harness,** a plain Python script. It checks every suggestion, and only it can write the verdict.
+**Blue is you. Orange is an agent,** which can only suggest things. A fourth one, the lead, talks to you and sends the others out, and a fifth explains the result. **Green is the harness,** a plain Python script. It checks every suggestion, and only it can write the verdict.
 
 - **The goal cannot move.** The result, the command and the allowed gap are frozen before the first run. The gap is twice the ± that the authors give, or 1% of the number if that is more.
 - **Agents have no shell and cannot open files themselves.** They submit package names, a few harmless settings and small text edits. The harness judges each one.

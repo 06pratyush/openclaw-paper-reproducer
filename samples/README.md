@@ -114,7 +114,7 @@ After those tests the author ran GRACE from a clean clone, with `Reproduce https
 | Case | Commit | Verdict | Measured | Claimed | Attempts | Start to verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | [`grace`, step mode](grace-step/report.md) | `deaeb42` | Not attempted | none | 83.2 | 0 | 83 s |
-| [`grace`, step mode, again](grace-step-2/report.md) | `dd954d6` | Reproduced, but [the wrong score was compared](grace-step-2/NOTE.md) | 82.9 | 83.2 | 2 | 1215 s, mostly waiting for an answer |
+| [`grace`, step mode, again](grace-step-2/report.md) | `dd954d6` | Reproduced, but [the wrong score was compared](grace-step-2/NOTE.md) | 82.9 | 83.2 ±1.0 | 2 | 1215 s, mostly waiting for an answer |
 
 - **First run.** The scout quoted the right line of the paper, with the right command and label. But it wrote the number as 0.832, the way the code prints it, and not as 83.2. The harness
   answered that no line has that number, the scout sent the same eight times, and the case ended before any question. That is a fault of the harness. Since then, it takes such a number as
